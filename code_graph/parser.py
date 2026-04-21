@@ -389,6 +389,18 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
         result.nodes.extend(route_nodes)
         result.relationships.extend(route_rels)
 
+        # Kafka pub/sub (Junges facade). Owner = first Class node in the file,
+        # fallback to file-level FQN. Stable `event::<topic>` FQN gives free
+        # cross-repo merge in Neo4j.
+        from .php_kafka import extract_php_kafka
+        owner_fqn = next(
+            (n.fqn for n in result.nodes if n.label == "Class"),
+            None,
+        )
+        kafka_nodes, kafka_rels = extract_php_kafka(source, file_path, repo, owner_fqn)
+        result.nodes.extend(kafka_nodes)
+        result.relationships.extend(kafka_rels)
+
     return result
 
 
