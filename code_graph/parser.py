@@ -381,6 +381,14 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
             _walk(child)
 
     _walk(root)
+
+    # ── Language-specific post-passes ────────────────────────────────────
+    if lang == "php":
+        from .php_laravel_routes import extract_laravel_routes
+        route_nodes, route_rels = extract_laravel_routes(source, file_path, repo)
+        result.nodes.extend(route_nodes)
+        result.relationships.extend(route_rels)
+
     return result
 
 
