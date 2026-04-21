@@ -401,6 +401,14 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
         result.nodes.extend(kafka_nodes)
         result.relationships.extend(kafka_rels)
 
+        # Cross-repo HTTP calls (Laravel Http::baseUrl facade). Emits Endpoint
+        # nodes in the TARGET repo with the same FQN shape PR A uses, so MERGE
+        # collapses caller edges onto real Laravel routes when paths match.
+        from .php_http import extract_php_http
+        http_nodes, http_rels = extract_php_http(source, file_path, repo, owner_fqn)
+        result.nodes.extend(http_nodes)
+        result.relationships.extend(http_rels)
+
     return result
 
 
