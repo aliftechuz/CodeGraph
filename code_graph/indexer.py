@@ -121,6 +121,11 @@ class Indexer:
                 for node in result.nodes:
                     if node.file_path == str(fpath):
                         node.file_path = rel_path
+                    # Also rewrite node.fqn — otherwise Class/Function nodes
+                    # keep absolute paths while relationships (rewritten below)
+                    # reference relative paths, breaking MERGE dedup.
+                    if str(fpath) in node.fqn:
+                        node.fqn = node.fqn.replace(str(fpath), rel_path)
                 for rel in result.relationships:
                     if str(fpath) in rel.from_fqn:
                         rel.from_fqn = rel.from_fqn.replace(str(fpath), rel_path)
