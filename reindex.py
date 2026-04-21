@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 
+from code_graph.http_resolver import resolve_http_edges
 from code_graph.indexer import Indexer
 from code_graph.neo4j_store import Neo4jStore
 
@@ -46,6 +47,11 @@ async def reindex_all():
             stats = await indexer.index_repository(path, repo_name=name, incremental=True)
             log.info("  %s: %d indexed, %d skipped, %d errors",
                      name, stats["indexed"], stats["skipped"], stats["errors"])
+
+        # Stitch PR C placeholder edges onto real PR A endpoints across repos.
+        http_stats = await resolve_http_edges(store)
+        log.info("HTTP resolver: %d rewritten, %d placeholders removed",
+                 http_stats["rewritten"], http_stats["removed"])
 
         log.info("Re-index complete.")
     finally:
