@@ -57,8 +57,16 @@ CONFIG_KEY_TO_REPO: dict[str, str] = {
 HTTP_VERBS: frozenset[str] = frozenset({"get", "post", "put", "patch", "delete"})
 
 # Chain-root check accepts two entry points (see `_verb_receiver_is_http`):
-# the chain ends at `Http::baseUrl(...)`, or at `$this` (any helper method
-# name, since real repos use `request`, `baseRequest`, sometimes `req`, etc.).
+#   1. the chain ends at `Http::baseUrl(...)` — direct facade call, or
+#   2. the chain ends at `$this` AND at least one method on the way is a
+#      known HTTP helper (request / baseRequest / req / http / httpClient).
+# Whitelisting the helper name is what separates real outbound HTTP from
+# Eloquent/Collection/cache chains that happen to share the `->get/post/...`
+# suffix in the same file. Before this guard, any `$this->method()->get('x')`
+# leaked into the graph as a CALLS_HTTP edge.
+HTTP_HELPER_NAMES: frozenset[str] = frozenset({
+    "request", "baseRequest", "req", "http", "httpClient",
+})
 
 
 def _text(node, source: bytes) -> str:
@@ -198,20 +206,45 @@ def _normalize_path(path: str) -> str:
 
 # ── Verb-call receiver guard ────────────────────────────────────────────────
 
-def _verb_receiver_is_http(node, source: bytes) -> bool:
-    """True if node's receiver chain ends at Http::baseUrl(...) or at `$this`.
+def _member_call_method_name(node, source: bytes) -> str | None:
+    """Return the method identifier of a `<obj>-><method>(args)` call."""
+    if node.type != "member_call_expression":
+        return None
+    for child in node.children:
+        if child.type == "name":
+            return _text(child, source)
+    return None
 
-    Pre-filter guarantees the file contains `Http::baseUrl(`; within such a
-    file any `$this->X()->...->get(...)` chain is an HTTP call, regardless of
-    what the helper method is named (`request`, `baseRequest`, `req`, ...).
-    """
-    cur = next(
+
+def _descend_receiver(node):
+    """Return the receiver of a member_call / function_call node, or None."""
+    return next(
         (c for c in node.children if c.type in (
             "scoped_call_expression", "member_call_expression",
             "function_call_expression", "variable_name",
         )),
         None,
     )
+
+
+def _verb_receiver_is_http(node, source: bytes) -> bool:
+    """True iff the verb-call's receiver chain is an outbound HTTP chain.
+
+    Accepts two shapes:
+
+      1. Chain root is `Http::baseUrl(...)` (direct facade).
+      2. Chain root is `$this`, AND somewhere in the chain we saw a call to
+         a whitelisted HTTP helper (`request`, `baseRequest`, `req`, `http`,
+         `httpClient`). This is what separates `$this->request()->get('x')`
+         (HTTP) from `$this->logger()->get('key')` (cache/logger with the
+         same `->get` suffix).
+
+    Before P0-1 any `$this`-rooted chain matched. In real Nasiya repos that
+    turned Eloquent scopes, cache calls, and collection verbs into false
+    CALLS_HTTP edges once a file happened to contain `Http::baseUrl(`.
+    """
+    saw_http_helper = False
+    cur = _descend_receiver(node)
     while cur is not None:
         if cur.type == "scoped_call_expression":
             names = [c for c in cur.children if c.type == "name"]
@@ -220,15 +253,14 @@ def _verb_receiver_is_http(node, source: bytes) -> bool:
                     and _text(names[1], source) == "baseUrl")
         if cur.type == "variable_name":
             names = [c for c in cur.children if c.type == "name"]
-            return len(names) == 1 and _text(names[0], source) == "this"
+            if len(names) != 1 or _text(names[0], source) != "this":
+                return False
+            return saw_http_helper
         if cur.type == "member_call_expression":
-            cur = next(
-                (c for c in cur.children if c.type in (
-                    "scoped_call_expression", "member_call_expression",
-                    "function_call_expression", "variable_name",
-                )),
-                None,
-            )
+            method = _member_call_method_name(cur, source)
+            if method and method in HTTP_HELPER_NAMES:
+                saw_http_helper = True
+            cur = _descend_receiver(cur)
             continue
         return False
     return False
@@ -318,6 +350,11 @@ def extract_php_http(
             properties={
                 "method": method,
                 "path": normalized,
+                # Explicit marker consumed by `http_resolver.py`. Keeps the
+                # resolver decoupled from the absence of `http_method` (which
+                # used to double as a placeholder signal and is easy to break
+                # accidentally when a future extractor forgets the field).
+                "placeholder": True,
             },
         ))
         rels.append(CodeRelationship(

@@ -223,3 +223,93 @@ class R {
     # One FQN, extractor emits dedup-friendly output.
     assert len({e.fqn for e in eps}) == 1
     assert len({(r.from_fqn, r.to_fqn) for r in calls}) == 1
+
+
+# ── 11. False-positive guard: $this->logger->get(...) must NOT emit ─────────
+
+def test_non_http_this_chain_in_file_with_baseurl_is_ignored():
+    """Regression: a file that *contains* Http::baseUrl elsewhere must not
+    turn every `$this->foo->get(...)` into a CALLS_HTTP edge.
+
+    Before P0-1 the guard accepted any chain ending at `$this`, producing
+    ghost edges for loggers, caches, collections, Eloquent scopes, etc."""
+    php = """<?php
+class CoreHttpRepository {
+    protected function request() {
+        return Http::baseUrl(config('local_services.service_core.domain'));
+    }
+    public function real(int $id): bool {
+        return $this->request()->get("clients/$id/is-suspicious")->json();
+    }
+    public function fake(string $key) {
+        // None of these are HTTP — must not leak into the graph.
+        // String-literal path is the worst case: `_extract_path_arg`
+        // happily returns it, and the old guard accepts any `$this->X()->verb`.
+        $this->logger()->get('cache-key');
+        $this->cache()->post('items/stored', ['x' => 1]);
+        $this->items()->put('orders/completed');
+        $this->repository()->delete('soft-key');
+        return 0;
+    }
+}
+"""
+    nodes, rels = _run(php)
+    eps = _endpoints(nodes)
+    calls = _calls(rels)
+    # Only the real outbound call should be emitted.
+    assert len(eps) == 1
+    assert eps[0].properties["path"] == "clients/{}/is-suspicious"
+    assert len(calls) == 1
+
+
+# ── 12. Whitelisted helper names beyond `request` still work ────────────────
+
+def test_whitelisted_helpers_still_emit():
+    """`baseRequest`, `req`, `http`, `httpClient` are known aliases in Nasiya
+    HttpRepositories. All must pass the guard."""
+    php = """<?php
+class Repo {
+    private function baseRequest() { return Http::baseUrl(config('local_services.service_core.domain')); }
+    private function req()         { return Http::baseUrl(config('local_services.service_core.domain')); }
+    private function http()        { return Http::baseUrl(config('local_services.service_core.domain')); }
+    private function httpClient()  { return Http::baseUrl(config('local_services.service_core.domain')); }
+    public function a() { return $this->baseRequest()->get('a')->json(); }
+    public function b() { return $this->req()->get('b')->json(); }
+    public function c() { return $this->http()->get('c')->json(); }
+    public function d() { return $this->httpClient()->get('d')->json(); }
+}
+"""
+    nodes, _ = _run(php)
+    paths = sorted(e.properties["path"] for e in _endpoints(nodes))
+    assert paths == ["a", "b", "c", "d"]
+
+
+# ── 13. Direct Http::baseUrl(...)->get chain (no `$this`) ───────────────────
+
+def test_direct_http_facade_chain_still_works():
+    """Non-class script: Http::baseUrl(...)->get('...') must work with no
+    `$this` in the chain."""
+    php = """<?php
+$r = Http::baseUrl(config('local_services.service_core.domain'))->get('/ping')->json();
+"""
+    nodes, _ = _run(php, owner=None)
+    eps = _endpoints(nodes)
+    assert len(eps) == 1
+    assert eps[0].properties["path"] == "ping"
+
+
+# ── 14. Endpoint nodes carry placeholder=true (P0-3) ────────────────────────
+
+def test_endpoint_is_marked_as_placeholder():
+    """Resolver distinguishes placeholder Endpoint (from HTTP calls) vs real
+    Endpoint (from Route::*) via an explicit property, not via the absence
+    of `http_method`."""
+    php = """<?php
+class R {
+    private function req() { return Http::baseUrl(config('local_services.service_core.domain')); }
+    public function x() { return $this->req()->get('/ping')->json(); }
+}
+"""
+    nodes, _ = _run(php)
+    ep = _endpoints(nodes)[0]
+    assert ep.properties.get("placeholder") is True
