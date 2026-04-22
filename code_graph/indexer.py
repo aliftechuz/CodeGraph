@@ -8,9 +8,13 @@ import os
 import time
 from pathlib import Path
 
+import json
+
 from .languages import EXTENSION_TO_LANGUAGE, SKIP_DIRS
 from .neo4j_store import Neo4jStore
 from .parser import FileParseResult, content_hash, parse_file, detect_language
+from .php_http import FALLBACK_CONFIG_KEY_TO_REPO
+from .php_laravel_config import resolve_config_map
 from .schema import CodeNode, CodeRelationship
 
 log = logging.getLogger("code_graph.indexer")
@@ -62,13 +66,22 @@ class Indexer:
         source_files = list(self._collect_files(repo_root))
         log.info("Found %d source files in %s", len(source_files), repo)
 
-        # Create Repository node
+        # Resolve `local_services.X` → target-repo map from this caller's
+        # `config/local_services.php`. Unifies hardcoded aliases with the
+        # repo's actual config — so a new Nasiya service auto-appears in
+        # the graph without touching extractor code.
+        config_map = resolve_config_map(repo_root, FALLBACK_CONFIG_KEY_TO_REPO)
+
+        # Create Repository node (map persisted for debug/resolver lookups).
         repo_node = CodeNode(
             fqn=f"repo::{repo}",
             name=repo,
             label="Repository",
             repo=repo,
-            properties={"url": str(repo_root)},
+            properties={
+                "url": str(repo_root),
+                "config_map_json": json.dumps(config_map, sort_keys=True),
+            },
         )
         await self._store.upsert_nodes([repo_node])
 
@@ -77,7 +90,7 @@ class Indexer:
         tasks = []
         for fpath in source_files:
             rel_path = str(fpath.relative_to(repo_root))
-            tasks.append(self._index_file(fpath, rel_path, repo, existing_hashes, stats))
+            tasks.append(self._index_file(fpath, rel_path, repo, existing_hashes, stats, config_map))
 
         await asyncio.gather(*tasks)
 
@@ -96,6 +109,7 @@ class Indexer:
         repo: str,
         existing_hashes: dict[str, str],
         stats: dict,
+        config_map: dict[str, str],
     ):
         async with self._sem:
             try:
@@ -112,7 +126,7 @@ class Indexer:
                     stats["skipped"] += 1
                     return
 
-                result = parse_file(str(fpath), repo, source)
+                result = parse_file(str(fpath), repo, source, config_map=config_map)
                 if result is None:
                     stats["skipped"] += 1
                     return

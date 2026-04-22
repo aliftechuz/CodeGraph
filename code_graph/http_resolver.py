@@ -19,7 +19,7 @@ logged as ambiguous. Creating two CALLS_HTTP edges for one source call
 would fan-out the graph with a false branch — worse than an unresolved
 placeholder, which a human can spot.
 
-Requires the APOC plugin (`apoc.text.regreplace`) — docker-compose ships
+Requires the APOC plugin (`apoc.text.replace`) — docker-compose ships
 it by default. If APOC isn't present, the resolver logs a warning and
 returns zero without raising.
 """
@@ -49,7 +49,7 @@ MATCH (real:Endpoint {repo: ph.repo})
 WHERE coalesce(real.placeholder, false) = false
   AND real.http_method = ph.method
 WITH caller, r, ph, real,
-     apoc.text.regreplace(real.path, '\\\\{[^}]+\\\\}', '{}') AS real_norm
+     apoc.text.replace(real.path, '\\\\{[^}]+\\\\}', '{}') AS real_norm
 WHERE real_norm = ph.path
 MERGE (caller)-[r2:CALLS_HTTP {target_repo: ph.repo, method: ph.method, path: real.path}]->(real)
 SET r2.resolved = true,
@@ -68,7 +68,7 @@ MATCH (real:Endpoint {repo: ph.repo})
 WHERE coalesce(real.placeholder, false) = false
   AND real.http_method = ph.method
 WITH caller, r, ph, real,
-     apoc.text.regreplace(real.path, '\\\\{[^}]+\\\\}', '{}') AS real_norm
+     apoc.text.replace(real.path, '\\\\{[^}]+\\\\}', '{}') AS real_norm
 WHERE real_norm ENDS WITH '/' + ph.path
 WITH caller, r, ph, collect(real) AS candidates
 WHERE size(candidates) = 1
@@ -91,7 +91,7 @@ OPTIONAL MATCH (real:Endpoint {repo: ph.repo})
 WHERE coalesce(real.placeholder, false) = false
   AND real.http_method = ph.method
   AND (real.path = ph.path
-       OR apoc.text.regreplace(real.path, '\\\\{[^}]+\\\\}', '{}') ENDS WITH '/' + ph.path)
+       OR apoc.text.replace(real.path, '\\\\{[^}]+\\\\}', '{}') ENDS WITH '/' + ph.path)
 WITH ph, collect(real.path) AS candidates
 RETURN ph.repo AS repo, ph.method AS method, ph.path AS path,
        size(candidates) AS n_candidates,
@@ -129,18 +129,29 @@ async def resolve_http_edges(store: Neo4jStore) -> dict[str, int]:
         log.warning("HTTP resolver skipped (APOC likely missing): %s", exc)
         return {
             "rewritten_exact": 0, "rewritten_suffix": 0,
-            "ambiguous": 0, "removed": 0,
+            "no_target": 0, "ambiguous": 0, "removed": 0,
         }
 
-    ambiguous_rows = await store.query(AMBIGUOUS_CYPHER)
-    ambiguous = len(ambiguous_rows)
-    for row in ambiguous_rows:
+    # Split the "unresolved" bucket into two diagnostics:
+    #   * no_target  — zero real endpoints match; usually means the target
+    #     repo is not indexed yet, or PR A missed the route. Fix: index the
+    #     target repo or debug the Laravel route extractor.
+    #   * ambiguous  — 2+ real endpoints match the suffix. Fix: disambiguate
+    #     the caller path (it's missing a prefix segment) or fix overlapping
+    #     routes. Logged as WARN so the sample shows up in CI/ops.
+    unresolved_rows = await store.query(AMBIGUOUS_CYPHER)
+    no_target = 0
+    ambiguous = 0
+    for row in unresolved_rows:
         if row["n_candidates"] == 0:
-            log.debug(
-                "HTTP resolver: no match for %s %s /%s in repo=%s",
-                row["method"], "", row["path"], row["repo"],
+            no_target += 1
+            log.info(
+                "HTTP resolver: no target for %s /%s in repo=%s "
+                "(index the target repo or check PR A route extractor)",
+                row["method"], row["path"], row["repo"],
             )
         else:
+            ambiguous += 1
             log.warning(
                 "HTTP resolver: ambiguous %s /%s in repo=%s — %d candidates: %s",
                 row["method"], row["path"], row["repo"],
@@ -149,12 +160,13 @@ async def resolve_http_edges(store: Neo4jStore) -> dict[str, int]:
 
     removed = await _run_count(store, CLEANUP_CYPHER, "removed")
     log.info(
-        "HTTP resolver: exact=%d suffix=%d ambiguous=%d placeholders_removed=%d",
-        rewritten_exact, rewritten_suffix, ambiguous, removed,
+        "HTTP resolver: exact=%d suffix=%d no_target=%d ambiguous=%d removed=%d",
+        rewritten_exact, rewritten_suffix, no_target, ambiguous, removed,
     )
     return {
         "rewritten_exact": rewritten_exact,
         "rewritten_suffix": rewritten_suffix,
+        "no_target": no_target,
         "ambiguous": ambiguous,
         "removed": removed,
     }

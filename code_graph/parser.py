@@ -181,10 +181,20 @@ class FileParseResult:
         self.relationships: list[CodeRelationship] = []
 
 
-def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FileParseResult | None:
+def parse_file(
+    file_path: str,
+    repo: str,
+    source: bytes | None = None,
+    config_map: dict[str, str] | None = None,
+) -> FileParseResult | None:
     """Parse a source file and extract code graph nodes and relationships.
 
     Returns None if the file language is unsupported.
+
+    `config_map` is the caller repo's `local_services.X` → target-repo-name
+    map (see `php_laravel_config.resolve_config_map`). Passed through to
+    the PHP HTTP extractor so cross-repo edges land on the right repo
+    without relying on a hardcoded table.
     """
     lang = detect_language(file_path)
     if lang is None:
@@ -405,7 +415,9 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
         # nodes in the TARGET repo with the same FQN shape PR A uses, so MERGE
         # collapses caller edges onto real Laravel routes when paths match.
         from .php_http import extract_php_http
-        http_nodes, http_rels = extract_php_http(source, file_path, repo, owner_fqn)
+        http_nodes, http_rels = extract_php_http(
+            source, file_path, repo, owner_fqn, config_map=config_map,
+        )
         result.nodes.extend(http_nodes)
         result.relationships.extend(http_rels)
 

@@ -127,3 +127,74 @@ Claude Desktop / Claude Code
 - "Trace POST /api/checkout through the call graph"
 - "What classes extend BaseRepository?"
 - "Show me all REST endpoints in the payments service"
+
+## Data Quality Checks
+
+Run in the Neo4j browser (`http://localhost:7474`) or via MCP
+`query_code`. Keep these green — PMs/CEO trust the answers they read.
+
+### 1. Cross-repo HTTP resolution coverage
+
+```cypher
+MATCH ()-[r:CALLS_HTTP]->(e:Endpoint)
+RETURN coalesce(e.placeholder, false) AS unresolved, count(r) AS edges
+ORDER BY unresolved;
+```
+Healthy: `unresolved=false` row dominates. Growth in `unresolved=true`
+means the target repo is un-indexed or the Laravel route extractor
+missed it — check `no_target` / `ambiguous` in the reindex log.
+
+### 2. Per-repo endpoint coverage
+
+```cypher
+MATCH (e:Endpoint)
+RETURN e.repo AS repo,
+       sum(CASE WHEN coalesce(e.placeholder,false)=false THEN 1 ELSE 0 END) AS real,
+       sum(CASE WHEN e.placeholder=true THEN 1 ELSE 0 END) AS placeholders
+ORDER BY repo;
+```
+
+### 3. Orphan placeholder endpoints (no caller)
+
+```cypher
+MATCH (e:Endpoint)
+WHERE e.placeholder = true AND NOT (e)<-[:CALLS_HTTP]-()
+RETURN e.repo AS repo, e.method AS method, e.path AS path
+ORDER BY repo, path;
+```
+Should be ~0 after resolver cleanup.
+
+### 4. Kafka topic health — publishers ↔ subscribers
+
+```cypher
+MATCH (e:Event)
+OPTIONAL MATCH ()-[p:PUBLISHES]->(e)
+OPTIONAL MATCH ()-[s:SUBSCRIBES_TO]->(e)
+RETURN e.topic AS topic,
+       count(DISTINCT p) AS publishers,
+       count(DISTINCT s) AS subscribers
+ORDER BY publishers + subscribers DESC;
+```
+Topics with both sides are healthy. Either side alone hints at drift:
+dead producer, unimplemented consumer, or missed repo.
+
+### 5. Indexed repositories + config map
+
+```cypher
+MATCH (r:Repository)
+RETURN r.name AS repo, r.url AS path, r.config_map_json AS config_map
+ORDER BY r.name;
+```
+
+### 6. Top integration points by reach
+
+```cypher
+MATCH (c)-[:CALLS_HTTP]->(e:Endpoint)
+WHERE coalesce(e.placeholder,false) = false
+RETURN c.fqn AS caller,
+       count(DISTINCT e.repo) AS repos_touched,
+       collect(DISTINCT e.repo) AS targets
+ORDER BY repos_touched DESC
+LIMIT 10;
+```
+Useful for risk assessment: "if we freeze service X, who breaks?"

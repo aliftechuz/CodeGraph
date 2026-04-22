@@ -29,9 +29,13 @@ only if its receiver chain traces back to `Http::baseUrl(...)` or to a
 """
 from __future__ import annotations
 
+import logging
+
 import tree_sitter_language_pack as tslp
 
 from .schema import CodeNode, CodeRelationship
+
+log = logging.getLogger("code_graph.php_http")
 
 
 # Byte-level pre-filter — 99%+ of PHP files never touch outbound HTTP.
@@ -39,9 +43,13 @@ HTTP_BASE_URL_MARKER = b"Http::baseUrl("
 LOCAL_SERVICES_MARKER = b"local_services."
 
 # Config key → repo name in the graph.
-# `service_client` is the historical name for the Client domain of service-core.
-# `service_limit` also lives in service-core (Limit subdomain).
-CONFIG_KEY_TO_REPO: dict[str, str] = {
+#
+# As of S1.2, this is the FALLBACK. The preferred source is each caller
+# repo's `config/local_services.php`, parsed once per index run by
+# `php_laravel_config.resolve_config_map()` and passed in via the
+# `config_map` argument of `extract_php_http`. This constant is used only
+# when the config file is absent (non-Laravel repos) or missing a key.
+FALLBACK_CONFIG_KEY_TO_REPO: dict[str, str] = {
     "service_client": "core",
     "service_core": "core",
     "service_limit": "core",
@@ -117,7 +125,12 @@ def _find_config_key_in_tree(node, source: bytes) -> str | None:
     return None
 
 
-def _collect_target_repos(root, source: bytes) -> set[str]:
+def _collect_target_repos(
+    root,
+    source: bytes,
+    config_map: dict[str, str],
+    file_path: str,
+) -> set[str]:
     """Every `Http::baseUrl(config('local_services.X.*'))` call contributes one X."""
     targets: set[str] = set()
 
@@ -135,9 +148,18 @@ def _collect_target_repos(root, source: bytes) -> set[str]:
         key = _find_config_key_in_tree(args_node, source)
         if key is None:
             return
-        mapped = CONFIG_KEY_TO_REPO.get(key)
+        mapped = config_map.get(key)
         if mapped:
             targets.add(mapped)
+            return
+        # Unknown key — log once per file occurrence so the operator can
+        # decide whether to add it to local_services.php / HISTORICAL_ALIASES
+        # or ignore it (external SaaS like mobi, paymo, myid).
+        log.info(
+            "php_http: unknown local_services key '%s' in %s — "
+            "add it to config/local_services.php or ignore if external",
+            key, file_path,
+        )
 
     _walk(root, visit)
     return targets
@@ -227,7 +249,7 @@ def _descend_receiver(node):
     )
 
 
-def _verb_receiver_is_http(node, source: bytes) -> bool:
+def _verb_receiver_is_http(node, source: bytes, file_path: str) -> bool:
     """True iff the verb-call's receiver chain is an outbound HTTP chain.
 
     Accepts two shapes:
@@ -239,11 +261,17 @@ def _verb_receiver_is_http(node, source: bytes) -> bool:
          (HTTP) from `$this->logger()->get('key')` (cache/logger with the
          same `->get` suffix).
 
+    When the chain ends at `$this` but no whitelisted helper was seen, we
+    log the last method name on INFO. This is the operator's signal that a
+    helper alias exists which should be added to HTTP_HELPER_NAMES — better
+    than losing the edge silently during rollout to new repos.
+
     Before P0-1 any `$this`-rooted chain matched. In real Nasiya repos that
     turned Eloquent scopes, cache calls, and collection verbs into false
     CALLS_HTTP edges once a file happened to contain `Http::baseUrl(`.
     """
     saw_http_helper = False
+    last_method_name: str | None = None
     cur = _descend_receiver(node)
     while cur is not None:
         if cur.type == "scoped_call_expression":
@@ -255,11 +283,19 @@ def _verb_receiver_is_http(node, source: bytes) -> bool:
             names = [c for c in cur.children if c.type == "name"]
             if len(names) != 1 or _text(names[0], source) != "this":
                 return False
+            if not saw_http_helper and last_method_name is not None:
+                log.info(
+                    "php_http: unrecognized helper '$this->%s()' in %s — "
+                    "add to HTTP_HELPER_NAMES if this is an outbound HTTP wrapper",
+                    last_method_name, file_path,
+                )
             return saw_http_helper
         if cur.type == "member_call_expression":
             method = _member_call_method_name(cur, source)
-            if method and method in HTTP_HELPER_NAMES:
-                saw_http_helper = True
+            if method:
+                last_method_name = method
+                if method in HTTP_HELPER_NAMES:
+                    saw_http_helper = True
             cur = _descend_receiver(cur)
             continue
         return False
@@ -290,11 +326,17 @@ def extract_php_http(
     file_path: str,
     repo: str,
     owner_fqn: str | None,
+    config_map: dict[str, str] | None = None,
 ) -> tuple[list[CodeNode], list[CodeRelationship]]:
     """Return (nodes, rels) for cross-repo HTTP calls found in `source`.
 
     owner_fqn: stable FQN of the first top-level class (preferred source of
     CALLS_HTTP). If None, falls back to file-level FQN `<repo>::<file_path>`.
+
+    config_map: caller repo's `local_services.<key>` → target-repo-name
+    map, built by `php_laravel_config.resolve_config_map()`. If None, the
+    hardcoded `FALLBACK_CONFIG_KEY_TO_REPO` is used (legacy callers,
+    unit tests).
     """
     if HTTP_BASE_URL_MARKER not in source or LOCAL_SERVICES_MARKER not in source:
         return [], []
@@ -303,10 +345,17 @@ def extract_php_http(
     tree = parser.parse(source)
     root = tree.root_node
 
-    targets = _collect_target_repos(root, source)
+    effective_map = config_map if config_map is not None else FALLBACK_CONFIG_KEY_TO_REPO
+    targets = _collect_target_repos(root, source, effective_map, file_path)
     if not targets:
         return [], []
 
+    if len(targets) > 1:
+        log.warning(
+            "php_http: multiple baseUrl targets in %s: %s — picking %s "
+            "(first alphabetically). Split this file if both are real.",
+            file_path, sorted(targets), sorted(targets)[0],
+        )
     # MVP: pick one target per file deterministically. In practice each
     # HttpRepository file points at exactly one service (confirmed in recon).
     target_repo = sorted(targets)[0]
@@ -320,7 +369,7 @@ def extract_php_http(
         v = _verb_from_call(n, source)
         if v is None:
             return
-        if not _verb_receiver_is_http(n, source):
+        if not _verb_receiver_is_http(n, source, file_path):
             return
         verb, args = v
         path = None

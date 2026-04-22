@@ -51,9 +51,10 @@ async def reindex_all():
         # Stitch PR C placeholder edges onto real PR A endpoints across repos.
         http_stats = await resolve_http_edges(store)
         log.info(
-            "HTTP resolver: exact=%d suffix=%d ambiguous=%d removed=%d",
+            "HTTP resolver: exact=%d suffix=%d no_target=%d ambiguous=%d removed=%d",
             http_stats["rewritten_exact"],
             http_stats["rewritten_suffix"],
+            http_stats["no_target"],
             http_stats["ambiguous"],
             http_stats["removed"],
         )
