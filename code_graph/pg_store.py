@@ -219,18 +219,30 @@ class PgStore:
         return stats
 
     async def find_callers(self, function_name: str) -> list[dict]:
-        """All functions that call ``function_name`` (partial match)."""
+        """All functions that call ``function_name`` (partial match).
+
+        Matches on three surfaces so class names work as well as method names:
+
+        * ``callee.name`` — short symbol name (method / function identifier).
+        * ``callee.fqn``  — any ``::Name::`` segment or trailing ``::Name`` —
+          covers class-name queries (e.g. ``FindApplicationByIdUseCase`` sits
+          between file path and the ``execute`` method in the FQN).
+        * ``props.callee_name`` on the edge — legacy placeholder metadata.
+        """
         sql = """
             SELECT caller.fqn         AS caller_fqn,
                    caller.name        AS caller_name,
                    caller.file_path   AS file_path,
                    caller.start_line  AS line,
-                   callee.name        AS callee_name
+                   callee.name        AS callee_name,
+                   callee.fqn         AS callee_fqn
             FROM edges e
             JOIN nodes caller ON caller.fqn = e.from_fqn
             JOIN nodes callee ON callee.fqn = e.to_fqn
             WHERE e.rel_type = 'CALLS'
               AND (callee.name ILIKE '%' || $1 || '%'
+                   OR callee.fqn  ILIKE '%::' || $1 || '::%'
+                   OR callee.fqn  ILIKE '%::' || $1
                    OR (e.props->>'callee_name') ILIKE '%' || $1 || '%')
             ORDER BY caller.file_path, caller.start_line
             LIMIT 500

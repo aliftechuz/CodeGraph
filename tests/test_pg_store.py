@@ -169,3 +169,36 @@ async def test_find_callers(pg_store):
     assert any(r["caller_name"] == "doWork" for r in results)
 
     await pg_store.clear_repo(repo)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_find_callers_matches_class_name_segment_in_fqn(pg_store):
+    # Given: a caller → callee where the callee's FQN contains the class name
+    # as a middle segment (e.g. ``...::FindApplicationByIdUseCase::execute``).
+    # The ``nodes.name`` column only stores the short method (``execute``), so
+    # matching by ``name`` alone would never return this row when the user
+    # queries by class. find_callers must also match on the FQN segments.
+    repo = "test_repo_find_callers_class"
+    caller = CodeNode(
+        fqn=f"{repo}::app/Foo.php::Foo::handle", name="handle",
+        label="Function", repo=repo, file_path="app/Foo.php", start_line=1,
+    )
+    callee = CodeNode(
+        fqn=f"{repo}::app/UseCase.php::FindApplicationByIdUseCase::execute",
+        name="execute",
+        label="Function", repo=repo, file_path="app/UseCase.php", start_line=1,
+    )
+    await pg_store.upsert_nodes([caller, callee])
+    await pg_store.upsert_relationships([
+        CodeRelationship(from_fqn=caller.fqn, to_fqn=callee.fqn, rel_type="CALLS"),
+    ])
+    try:
+        # When: the user asks for callers by class name
+        results = await pg_store.find_callers("FindApplicationByIdUseCase")
+
+        # Then: the caller is returned
+        assert any(r["caller_fqn"] == caller.fqn for r in results), (
+            f"Expected caller {caller.fqn} in results, got {results}"
+        )
+    finally:
+        await pg_store.clear_repo(repo)
