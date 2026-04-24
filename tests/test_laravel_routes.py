@@ -1,0 +1,38 @@
+"""Unit tests for the Laravel Route extractor (pure parser, no DB)."""
+
+from __future__ import annotations
+
+import tree_sitter_language_pack as tslp
+
+from code_graph.extractors.laravel_routes import extract_laravel_routes
+from code_graph.schema import CodeNode, CodeRelationship
+
+
+def _parse_php(source: bytes):
+    return tslp.get_parser("php").parse(source)
+
+
+def test_simple_get_creates_endpoint_and_handled_by():
+    source = b"""<?php
+use Illuminate\\Support\\Facades\\Route;
+use App\\Http\\Controllers\\UserController;
+
+Route::get('/users', [UserController::class, 'index']);
+"""
+    tree = _parse_php(source)
+    nodes: list[CodeNode] = []
+    rels: list[CodeRelationship] = []
+    extract_laravel_routes(tree, source, "routes/api.php", "test_repo", nodes, rels)
+
+    endpoints = [n for n in nodes if n.label == "Endpoint"]
+    assert len(endpoints) == 1
+    ep = endpoints[0]
+    assert ep.properties["http_method"] == "GET"
+    assert ep.properties["path"] == "/users"
+    assert ep.repo == "test_repo"
+    assert ep.file_path == "routes/api.php"
+
+    handled = [r for r in rels if r.rel_type == "HANDLED_BY"]
+    assert len(handled) == 1
+    assert handled[0].from_fqn == ep.fqn
+    assert handled[0].to_fqn.endswith("UserController::index")
