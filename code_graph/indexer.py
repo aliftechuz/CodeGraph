@@ -28,6 +28,7 @@ class Indexer:
         repo_path: str,
         repo_name: str | None = None,
         incremental: bool = True,
+        resolve_types: bool = False,
     ) -> dict:
         """Index all source files in a repository.
 
@@ -35,6 +36,9 @@ class Indexer:
             repo_path: Absolute path to the repository root.
             repo_name: Human-readable repo name. Defaults to directory name.
             incremental: If True, skip files whose content hash hasn't changed.
+            resolve_types: If True, skip tree-sitter call extraction and collect
+                HandlerIntent records for a downstream PHPStan-based resolver
+                pass. The caller is responsible for running the resolver.
 
         Returns:
             Summary dict with counts.
@@ -77,7 +81,10 @@ class Indexer:
         tasks = []
         for fpath in source_files:
             rel_path = str(fpath.relative_to(repo_root))
-            tasks.append(self._index_file(fpath, rel_path, repo, existing_hashes, stats))
+            tasks.append(self._index_file(
+                fpath, rel_path, repo, existing_hashes, stats,
+                resolve_types=resolve_types,
+            ))
 
         await asyncio.gather(*tasks)
 
@@ -96,6 +103,8 @@ class Indexer:
         repo: str,
         existing_hashes: dict[str, str],
         stats: dict,
+        *,
+        resolve_types: bool = False,
     ):
         async with self._sem:
             try:
@@ -112,7 +121,11 @@ class Indexer:
                     stats["skipped"] += 1
                     return
 
-                result = parse_file(str(fpath), repo, source)
+                result = parse_file(
+                    str(fpath), repo, source,
+                    skip_calls=resolve_types,
+                    emit_handler_intents=resolve_types,
+                )
                 if result is None:
                     stats["skipped"] += 1
                     return
