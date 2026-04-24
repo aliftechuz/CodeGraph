@@ -171,8 +171,17 @@ class FileParseResult:
         self.relationships: list[CodeRelationship] = []
 
 
-def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FileParseResult | None:
+def parse_file(
+    file_path: str,
+    repo: str,
+    source: bytes | None = None,
+    *,
+    skip_calls: bool = False,
+) -> FileParseResult | None:
     """Parse a PHP source file and extract code graph nodes and relationships.
+
+    When ``skip_calls=True`` the parser does not emit placeholder ``CALLS``
+    edges — call resolution is deferred to the PHPStan-based resolver.
 
     Returns None if the file is not PHP.
     """
@@ -339,7 +348,7 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
             return  # No need to recurse into import
 
         # ── Calls ────────────────────────────────────────────────────────
-        if ntype in mapping.get("call", []):
+        if ntype in mapping.get("call", []) and not skip_calls:
             callee = _extract_call_name(node, source)
             if callee:
                 # Find the enclosing function
