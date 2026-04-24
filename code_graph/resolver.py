@@ -35,14 +35,19 @@ class ResolverLoader:
         self._store = store
 
     async def reset_repo(self, repo: str) -> None:
-        """Delete all ``CALLS`` and ``HANDLED_BY`` edges that originate in ``repo``.
+        """Purge all resolver-produced artefacts for ``repo``.
 
-        Matches by either:
+        Deletes:
 
-        * the ``from_fqn`` node's ``repo`` column (normal case), or
-        * the ``from_fqn`` FQN prefix (catches orphan edges whose source node no
-          longer exists in ``nodes`` — e.g. historical records from phantom
-          callers like inherited ``Model::boot`` methods).
+        * ``CALLS`` + ``HANDLED_BY`` edges that originate in ``repo``. Matches
+          by either the ``from_fqn`` node's ``repo`` column (normal case) OR
+          the ``from_fqn`` FQN prefix (catches orphan edges whose source node
+          no longer exists in ``nodes`` — e.g. historical records from
+          phantom callers like inherited ``Model::boot`` methods).
+        * ``Unresolved`` nodes owned by ``repo``. They are produced from
+          scratch on every resolver pass, so lingering ones from a previous
+          run (especially with a different FQN format) would accumulate
+          otherwise.
 
         IMPORTS and other edge types survive the reset. Called before a full
         rebuild of resolved edges for a single repository so the load is
@@ -62,7 +67,11 @@ class ResolverLoader:
                     """,
                     repo, fqn_prefix,
                 )
-        log.info("Reset CALLS + HANDLED_BY edges for repo %s", repo)
+                await conn.execute(
+                    "DELETE FROM nodes WHERE label = 'Unresolved' AND repo = $1",
+                    repo,
+                )
+        log.info("Reset CALLS + HANDLED_BY edges and Unresolved nodes for repo %s", repo)
 
     async def load_handlers(
         self,

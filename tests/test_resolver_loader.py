@@ -119,6 +119,55 @@ async def test_reset_repo_deletes_only_calls_and_handled_by_in_target_repo(pg_st
 
 
 @pytest.mark.asyncio(loop_scope="module")
+async def test_reset_repo_deletes_unresolved_nodes_for_target_repo(pg_store):
+    # Given: a repo with an Unresolved node created by a previous resolver pass
+    # (simulates the state the graph is in when load_calls / load_handlers
+    # hit a target they could not resolve).
+    from code_graph.resolver import ResolverLoader
+
+    repo = "resolver_unresolved_cleanup"
+    fn_fqn = f"{repo}::app/Foo.php::Foo::handle"
+    unresolved_fqn = f"unresolved::call::{fn_fqn}::ghost"
+
+    from code_graph.schema import CodeNode
+    await pg_store.upsert_nodes([
+        CodeNode(fqn=fn_fqn, name="handle", label="Function",
+                 repo=repo, file_path="app/Foo.php", language="php",
+                 start_line=1, end_line=5),
+        CodeNode(fqn=unresolved_fqn, name="ghost", label="Unresolved",
+                 repo=repo, language="php",
+                 properties={"reason": "unknown_target"}),
+    ])
+    try:
+        # Pre-condition: Unresolved exists
+        rows = await pg_store.query(
+            "SELECT count(*) AS cnt FROM nodes WHERE label='Unresolved' AND repo=%(r)s",
+            {"r": repo},
+        )
+        assert rows[0]["cnt"] == 1
+
+        # When: reset_repo is called
+        await ResolverLoader(pg_store).reset_repo(repo)
+
+        # Then: the Unresolved node is gone (resolver reruns are idempotent —
+        # no stale nodes from previous passes may survive).
+        rows = await pg_store.query(
+            "SELECT count(*) AS cnt FROM nodes WHERE label='Unresolved' AND repo=%(r)s",
+            {"r": repo},
+        )
+        assert rows[0]["cnt"] == 0
+
+        # And: regular Function nodes are preserved
+        rows = await pg_store.query(
+            "SELECT count(*) AS cnt FROM nodes WHERE label='Function' AND repo=%(r)s",
+            {"r": repo},
+        )
+        assert rows[0]["cnt"] == 1
+    finally:
+        await pg_store.clear_repo(repo)
+
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_reset_repo_cleans_orphan_edges_with_matching_repo_prefix(pg_store):
     # Given: the repo has a normal Function node + a CALLS edge from that node,
     # AND an orphan CALLS edge whose from_fqn uses the repo prefix but does NOT
