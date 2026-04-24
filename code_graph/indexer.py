@@ -11,7 +11,9 @@ from pathlib import Path
 from .languages import EXTENSION_TO_LANGUAGE, SKIP_DIRS
 from .pg_store import PgStore
 from .parser import FileParseResult, content_hash, parse_file, detect_language
-from .schema import CodeNode, CodeRelationship
+from .phpstan_runner import PhpStanRunner
+from .resolver import ResolverLoader
+from .schema import CodeNode, CodeRelationship, HandlerIntent
 
 log = logging.getLogger("code_graph.indexer")
 
@@ -78,15 +80,20 @@ class Indexer:
 
         # Parse and store
         stats = {"total_files": len(source_files), "indexed": 0, "skipped": 0, "errors": 0}
+        handler_intents: list[HandlerIntent] = []
         tasks = []
         for fpath in source_files:
             rel_path = str(fpath.relative_to(repo_root))
             tasks.append(self._index_file(
                 fpath, rel_path, repo, existing_hashes, stats,
                 resolve_types=resolve_types,
+                handler_intents=handler_intents,
             ))
 
         await asyncio.gather(*tasks)
+
+        if resolve_types:
+            await self._run_resolver_pass(repo_root, repo, handler_intents, stats)
 
         elapsed = time.monotonic() - t0
         stats["elapsed_seconds"] = round(elapsed, 2)
@@ -95,6 +102,25 @@ class Indexer:
             repo, stats["indexed"], elapsed, stats["skipped"], stats["errors"],
         )
         return stats
+
+    async def _run_resolver_pass(
+        self,
+        repo_root: Path,
+        repo: str,
+        handler_intents: list[HandlerIntent],
+        stats: dict,
+    ) -> None:
+        """Run PHPStan + resolver loader after tree-sitter indexing is done."""
+        loader = ResolverLoader(self._store)
+        await loader.reset_repo(repo)
+
+        runner = PhpStanRunner()
+        records = list(runner.run(repo_root, repo))
+        await loader.load_calls(repo, records)
+        await loader.load_handlers(repo, handler_intents)
+
+        stats["phpstan_records"] = len(records)
+        stats["handler_intents"] = len(handler_intents)
 
     async def _index_file(
         self,
@@ -105,6 +131,7 @@ class Indexer:
         stats: dict,
         *,
         resolve_types: bool = False,
+        handler_intents: list[HandlerIntent] | None = None,
     ):
         async with self._sem:
             try:
@@ -129,6 +156,9 @@ class Indexer:
                 if result is None:
                     stats["skipped"] += 1
                     return
+
+                if handler_intents is not None and getattr(result, "handler_intents", None):
+                    handler_intents.extend(result.handler_intents)
 
                 # Normalise paths to repo-relative form.
                 # Parser emits absolute paths in both fqn and file_path; if we
