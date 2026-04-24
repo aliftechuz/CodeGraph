@@ -212,7 +212,10 @@ class ResolverLoader:
                         reason = rec.get("reason") or "unknown"
 
                     target_label = rec.get("to_hint") or rec.get("name") or reason
-                    unresolved_fqn = f"unresolved::call::{repo}::{caller}::{target_label}"
+                    # ``caller`` already starts with the repo prefix, so do not
+                    # prepend ``{repo}::`` here — it would double the prefix
+                    # (``unresolved::call::svc::svc::...``) in the stored FQN.
+                    unresolved_fqn = f"unresolved::call::{caller}::{target_label}"
                     await conn.execute(
                         """
                         INSERT INTO nodes (fqn, label, name, repo, language, props)

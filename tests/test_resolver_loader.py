@@ -395,6 +395,11 @@ async def test_load_calls_creates_unresolved_for_mixed_type_reason(pg_store):
         )
         assert len(rows) == 1
         assert rows[0]["reason"] == "mixed_type"
+        # And: the FQN does NOT repeat the repo prefix (caller already carries
+        # it, so `unresolved::call::{repo}::{caller}::...` would produce
+        # `unresolved::call::resolver_calls::resolver_calls::...` — a cosmetic
+        # bug that confused trace_endpoint output downstream).
+        assert f"::{repo}::{repo}::" not in rows[0]["fqn"]
 
         # And: a CALLS edge points from caller to that Unresolved node
         edges = await pg_store.query(
