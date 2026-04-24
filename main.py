@@ -44,6 +44,7 @@ async def index_repository(
     path: str,
     name: str | None = None,
     incremental: bool = True,
+    resolve_types: bool = False,
 ) -> str:
     """Index a local git repository into the code knowledge graph.
 
@@ -54,11 +55,17 @@ async def index_repository(
         path: Absolute path to the repository root directory.
         name: Optional human-readable name. Defaults to directory name.
         incremental: Skip unchanged files (default True).
+        resolve_types: If True, skip tree-sitter call extraction and run the
+            PHPStan-based resolver to produce real CALLS/HANDLED_BY edges to
+            Function nodes instead of placeholder strings. Requires Docker
+            and the ``codegraph/phpstan-runner:latest`` image.
     """
     await _ensure_connected()
     if not os.path.isdir(path):
         return f"Error: directory not found: {path}"
-    stats = await indexer.index_repository(path, repo_name=name, incremental=incremental)
+    stats = await indexer.index_repository(
+        path, repo_name=name, incremental=incremental, resolve_types=resolve_types,
+    )
     return json.dumps(stats, indent=2)
 
 
@@ -175,15 +182,19 @@ async def graph_stats() -> str:
     return json.dumps(stats, indent=2)
 
 
-async def cli_index(paths: list[str], names: list[str | None]):
+async def cli_index(paths: list[str], names: list[str | None], resolve_types: bool = False):
     """CLI entry point for indexing repositories."""
     await store.connect()
     try:
         for path, name in zip(paths, names):
             print(f"\n{'='*60}")
             print(f"Indexing: {path}" + (f" (as {name})" if name else ""))
+            if resolve_types:
+                print("  (resolver pass enabled — PHPStan + ResolverLoader)")
             print(f"{'='*60}")
-            stats = await indexer.index_repository(path, repo_name=name, incremental=True)
+            stats = await indexer.index_repository(
+                path, repo_name=name, incremental=True, resolve_types=resolve_types,
+            )
             print(json.dumps(stats, indent=2))
         print(f"\nDone. Graph stats:")
         print(json.dumps(await store.get_stats(), indent=2))
@@ -195,26 +206,30 @@ if __name__ == "__main__":
     import sys
     import asyncio
 
-    # CLI: python main.py index /path/to/repo [--name alias] [/path/to/repo2 ...]
+    # CLI: python main.py index /path/to/repo [--name alias] [--resolve-types] [/path/to/repo2 ...]
     if len(sys.argv) > 1 and sys.argv[1] == "index":
         args = sys.argv[2:]
         paths: list[str] = []
         names: list[str | None] = []
+        resolve_types = False
         i = 0
         while i < len(args):
             if args[i] == "--name" and i + 1 < len(args):
                 if names:
                     names[-1] = args[i + 1]
                 i += 2
+            elif args[i] == "--resolve-types":
+                resolve_types = True
+                i += 1
             else:
                 paths.append(args[i])
                 names.append(None)
                 i += 1
 
         if not paths:
-            print("Usage: python main.py index /path/to/repo [--name alias] [/path/to/repo2 ...]")
+            print("Usage: python main.py index /path/to/repo [--name alias] [--resolve-types] [/path/to/repo2 ...]")
             sys.exit(1)
 
-        asyncio.run(cli_index(paths, names))
+        asyncio.run(cli_index(paths, names, resolve_types=resolve_types))
     else:
         mcp.run()

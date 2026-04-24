@@ -20,7 +20,7 @@ PG_DSN = os.getenv(
 )
 
 
-async def reindex_all():
+async def reindex_all(resolve_types: bool = False):
     store = PgStore(dsn=PG_DSN)
     await store.connect()
 
@@ -48,8 +48,11 @@ async def reindex_all():
                 log.warning("Skipping %s — path not found: %s", name, path)
                 continue
 
-            log.info("Re-indexing %s (%s)", name, path)
-            stats = await indexer.index_repository(path, repo_name=name, incremental=True)
+            log.info("Re-indexing %s (%s)%s", name, path,
+                     " [resolver]" if resolve_types else "")
+            stats = await indexer.index_repository(
+                path, repo_name=name, incremental=True, resolve_types=resolve_types,
+            )
             log.info("  %s: %d indexed, %d skipped, %d errors",
                      name, stats["indexed"], stats["skipped"], stats["errors"])
 
@@ -59,4 +62,5 @@ async def reindex_all():
 
 
 if __name__ == "__main__":
-    asyncio.run(reindex_all())
+    resolve_types = "--resolve-types" in sys.argv
+    asyncio.run(reindex_all(resolve_types=resolve_types))
