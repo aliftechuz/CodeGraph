@@ -1,4 +1,4 @@
-"""Tree-sitter AST parser — extracts CodeNodes and CodeRelationships from source files."""
+"""Tree-sitter AST parser — extracts CodeNodes and CodeRelationships from PHP source files."""
 
 from __future__ import annotations
 
@@ -52,16 +52,6 @@ def _find_name(node, source: bytes) -> str:
     for child in node.children:
         if child.type in ("identifier", "type_identifier", "simple_identifier"):
             return _node_text(child, source)
-
-    # Go: type_declaration wraps type_spec which has the name
-    for child in node.children:
-        if child.type == "type_spec":
-            inner_name = child.child_by_field_name("name")
-            if inner_name:
-                return _node_text(inner_name, source)
-            for sub in child.children:
-                if sub.type in ("identifier", "type_identifier"):
-                    return _node_text(sub, source)
 
     return ""
 
@@ -182,9 +172,9 @@ class FileParseResult:
 
 
 def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FileParseResult | None:
-    """Parse a source file and extract code graph nodes and relationships.
+    """Parse a PHP source file and extract code graph nodes and relationships.
 
-    Returns None if the file language is unsupported.
+    Returns None if the file is not PHP.
     """
     lang = detect_language(file_path)
     if lang is None:
@@ -383,9 +373,8 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
     _walk(root)
 
     # Laravel route extractor (framework-specific post-processing)
-    if lang == "php":
-        from .extractors.laravel_routes import extract_laravel_routes
-        extract_laravel_routes(tree, source, file_path, repo, result.nodes, result.relationships)
+    from .extractors.laravel_routes import extract_laravel_routes
+    extract_laravel_routes(tree, source, file_path, repo, result.nodes, result.relationships)
 
     return result
 
@@ -414,22 +403,11 @@ def _extract_visibility(node, source: bytes) -> str:
 
 
 def _extract_docstring(node, source: bytes, lang: str) -> str:
-    """Extract docstring/comment from the node or preceding sibling."""
-    # Check preceding sibling for comment
+    """Extract PHPDoc / comment from the preceding sibling."""
     prev = node.prev_named_sibling
     if prev and prev.type in ("comment", "block_comment", "line_comment", "doc_comment"):
         doc = _node_text(prev, source).strip()
         return doc[:500]
-
-    # For Python, check first child string
-    if lang == "python":
-        body = node.child_by_field_name("body")
-        if body and body.children:
-            first = body.children[0]
-            if first.type == "expression_statement" and first.children:
-                expr = first.children[0]
-                if expr.type == "string":
-                    return _node_text(expr, source).strip("\"' \n")[:500]
     return ""
 
 

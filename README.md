@@ -1,8 +1,8 @@
 # CodeGraph (PostgreSQL)
 
-AST-based code knowledge graph. Parses source code across 10 languages, builds a **PostgreSQL** graph of classes, functions, endpoints, DB models, imports, and call chains — then exposes it all via MCP for Claude.
+AST-based code knowledge graph for **PHP**. Parses PHP source, builds a **PostgreSQL** graph of classes, functions, Laravel endpoints, DB models, imports, and call chains — then exposes it all via MCP for Claude.
 
-Fork of the original Neo4j-based CodeGraph, with the backend replaced by PostgreSQL. Same MCP tools, same schema concepts, same parser.
+Fork of the original Neo4j-based CodeGraph, with the backend replaced by PostgreSQL and scope narrowed to PHP/Laravel (the target was the Nasiya BNPL services).
 
 ## Why PostgreSQL
 
@@ -20,7 +20,7 @@ Fork of the original Neo4j-based CodeGraph, with the backend replaced by Postgre
 
 ## Supported languages
 
-Swift, Kotlin, PHP, Python, JavaScript, TypeScript, Go, Dart, C#
+PHP only. All other languages are skipped.
 
 ## Setup
 
