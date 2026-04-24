@@ -381,6 +381,12 @@ def parse_file(file_path: str, repo: str, source: bytes | None = None) -> FilePa
             _walk(child)
 
     _walk(root)
+
+    # Laravel route extractor (framework-specific post-processing)
+    if lang == "php":
+        from .extractors.laravel_routes import extract_laravel_routes
+        extract_laravel_routes(tree, source, file_path, repo, result.nodes, result.relationships)
+
     return result
 
 

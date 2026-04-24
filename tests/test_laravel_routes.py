@@ -131,3 +131,29 @@ Route::post('/client/notify', [FooController::class, 'notify'])
 
     handled = [r for r in rels if r.rel_type == "HANDLED_BY"]
     assert len(handled) == 2
+
+
+# ── Integration via parser.parse_file ──────────────────────────────────────
+
+from code_graph.parser import parse_file
+
+
+def test_parse_file_emits_endpoints_for_php():
+    source = b"""<?php
+use Illuminate\\Support\\Facades\\Route;
+use App\\Http\\Controllers\\UserController;
+
+Route::get('/users', [UserController::class, 'index']);
+"""
+    result = parse_file("routes/api.php", "test_repo", source)
+    assert result is not None
+    endpoints = [n for n in result.nodes if n.label == "Endpoint"]
+    assert len(endpoints) == 1
+    assert endpoints[0].properties["path"] == "/users"
+
+
+def test_parse_file_no_endpoints_for_non_php():
+    source = b"def foo():\n    return 42\n"
+    result = parse_file("app.py", "test_repo", source)
+    assert result is not None
+    assert [n for n in result.nodes if n.label == "Endpoint"] == []
