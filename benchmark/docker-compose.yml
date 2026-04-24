@@ -1,0 +1,35 @@
+services:
+  neo4j:
+    image: neo4j:5-community
+    container_name: bench-neo4j
+    ports:
+      - "17474:7474"   # Browser (порт сдвинут чтобы не конфликтовать с боевым CodeGraph)
+      - "17687:7687"   # Bolt
+    environment:
+      NEO4J_AUTH: neo4j/bench
+      NEO4J_server_memory_pagecache_size: 1G
+      NEO4J_server_memory_heap_initial__size: 1G
+      NEO4J_server_memory_heap_max__size: 2G
+    volumes:
+      - neo4j_bench_data:/data
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: bench-postgres
+    ports:
+      - "15432:5432"
+    environment:
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: bench
+      POSTGRES_DB: bench
+    volumes:
+      - pg_bench_data:/var/lib/postgresql/data
+    command: >
+      postgres
+      -c shared_buffers=512MB
+      -c work_mem=64MB
+      -c maintenance_work_mem=256MB
+
+volumes:
+  neo4j_bench_data:
+  pg_bench_data:
