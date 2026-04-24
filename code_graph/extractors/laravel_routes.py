@@ -56,8 +56,42 @@ def _is_route_scoped_call(node) -> tuple[str, object] | None:
     return name.text.decode(), _arguments_of(node)
 
 
-def _extract_handler_from_array(array_node, source: bytes) -> str | None:
-    """Parse ``[Controller::class, 'method']`` → 'Controller::method'."""
+def _collect_use_map(root_node, source: bytes) -> dict[str, str]:
+    """Map short class name → full namespace from ``use`` statements.
+
+    Handles the forms we actually see in Laravel route files:
+        use Foo\\Bar\\Baz;                     -> {'Baz': 'Foo\\Bar\\Baz'}
+        use Foo\\Bar\\Baz as Qux;              -> {'Qux': 'Foo\\Bar\\Baz'}
+    """
+    use_map: dict[str, str] = {}
+
+    def visit(node):
+        if node.type == "namespace_use_declaration":
+            for clause in node.children:
+                if clause.type != "namespace_use_clause":
+                    continue
+                name_node = clause.child_by_field_name("name")
+                alias_node = clause.child_by_field_name("alias")
+                if name_node is None:
+                    for sub in clause.children:
+                        if sub.type in ("qualified_name", "name"):
+                            name_node = sub
+                            break
+                if name_node is None:
+                    continue
+                full = _node_text(name_node, source).lstrip("\\")
+                short = full.rsplit("\\", 1)[-1]
+                key = _node_text(alias_node, source) if alias_node is not None else short
+                use_map[key] = full
+        for child in node.children:
+            visit(child)
+
+    visit(root_node)
+    return use_map
+
+
+def _extract_handler_from_array(array_node, source: bytes, use_map: dict[str, str]) -> str | None:
+    """Parse ``[Controller::class, 'method']`` → 'FullNs\\Controller::method'."""
     if array_node is None or array_node.type != "array_creation_expression":
         return None
     elements = [c for c in array_node.children if c.type == "array_element_initializer"]
@@ -70,6 +104,7 @@ def _extract_handler_from_array(array_node, source: bytes) -> str | None:
         return None
     cls_name_node = cls_ref.child_by_field_name("class") or cls_ref.children[0]
     cls_name = _node_text(cls_name_node, source)
+    resolved_cls = use_map.get(cls_name, cls_name)
 
     second = elements[1]
     method_node = second.children[0] if second.children else None
@@ -79,7 +114,7 @@ def _extract_handler_from_array(array_node, source: bytes) -> str | None:
     if not method_text:
         return None
 
-    return f"{cls_name}::{method_text}"
+    return f"{resolved_cls}::{method_text}"
 
 
 def _emit_endpoint(
@@ -122,7 +157,7 @@ def _emit_endpoint(
         )
 
 
-def _walk(node, source, file_path, repo, nodes, relationships):
+def _walk(node, source, file_path, repo, use_map, nodes, relationships):
     match = _is_route_scoped_call(node)
     if match is not None:
         method, args = match
@@ -130,12 +165,12 @@ def _walk(node, source, file_path, repo, nodes, relationships):
             arg_list = list(_argument_children(args))
             if len(arg_list) >= 2:
                 path = _strip_quotes(_node_text(arg_list[0], source))
-                handler = _extract_handler_from_array(arg_list[1], source)
+                handler = _extract_handler_from_array(arg_list[1], source, use_map)
                 _emit_endpoint(method, path, handler, node, file_path, repo, nodes, relationships)
             return
 
     for child in node.children:
-        _walk(child, source, file_path, repo, nodes, relationships)
+        _walk(child, source, file_path, repo, use_map, nodes, relationships)
 
 
 def extract_laravel_routes(
@@ -147,4 +182,6 @@ def extract_laravel_routes(
     relationships: list[CodeRelationship],
 ) -> None:
     """Append Endpoint nodes and HANDLED_BY edges found in the PHP AST."""
-    _walk(tree.root_node, source, file_path, repo, nodes, relationships)
+    root = tree.root_node
+    use_map = _collect_use_map(root, source)
+    _walk(root, source, file_path, repo, use_map, nodes, relationships)

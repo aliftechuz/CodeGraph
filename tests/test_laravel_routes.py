@@ -60,3 +60,22 @@ Route::{verb}('/foo', [FooController::class, 'handle']);
     endpoints = [n for n in nodes if n.label == "Endpoint"]
     assert len(endpoints) == 1
     assert endpoints[0].properties["http_method"] == expected
+
+
+def test_handler_fqn_resolves_via_use_statement():
+    source = b"""<?php
+use Illuminate\\Support\\Facades\\Route;
+use App\\Http\\Controllers\\ApiGate\\CB\\CbController;
+
+Route::get('/ban-status', [CbController::class, 'checkClientBanStatus']);
+"""
+    tree = _parse_php(source)
+    nodes: list[CodeNode] = []
+    rels: list[CodeRelationship] = []
+    extract_laravel_routes(tree, source, "routes/api.php", "test_repo", nodes, rels)
+
+    handled = [r for r in rels if r.rel_type == "HANDLED_BY"]
+    assert len(handled) == 1
+    assert handled[0].to_fqn == (
+        "handler::App\\Http\\Controllers\\ApiGate\\CB\\CbController::checkClientBanStatus"
+    )
