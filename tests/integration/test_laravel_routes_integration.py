@@ -46,16 +46,15 @@ Route::get('/users', [UserController::class, 'index']);
     assert endpoints[0].properties["path"] == "/users"
 
 
-def test_parse_file_does_not_emit_endpoints_for_non_php():
-    # Given: a non-PHP (Python) source file
+def test_parse_file_returns_none_for_non_php():
+    # Given: a non-PHP (Python) source file — the project is PHP-only
     source = b"def foo():\n    return 42\n"
 
     # When: parse_file runs
     result = parse_file("app.py", "test_repo", source)
 
-    # Then: no Endpoint nodes (the extractor isn't wired for Python)
-    assert result is not None
-    assert _endpoints(result.nodes) == []
+    # Then: non-PHP files are ignored entirely
+    assert result is None
 
 
 # ── Golden sample regression test ─────────────────────────────────────────
