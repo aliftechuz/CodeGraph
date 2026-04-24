@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from code_graph.schema import CodeNode, CodeRelationship
+from code_graph.schema import CodeNode, CodeRelationship, HandlerIntent
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────
@@ -116,3 +116,123 @@ async def test_reset_repo_deletes_only_calls_and_handled_by_in_target_repo(pg_st
     finally:
         await pg_store.clear_repo(repo_a)
         await pg_store.clear_repo(repo_b)
+
+
+# ── load_handlers ──────────────────────────────────────────────────────────
+
+async def _seed_handler_graph(pg_store, *, include_function: bool):
+    """Seed an Endpoint + (optionally) a matching Function node for load_handlers tests."""
+    repo = "resolver_handlers"
+    endpoint_fqn = f"{repo}::routes/api.php::endpoint::POST::/users"
+    class_fqn_graph = f"{repo}::app/Http/Controllers/UserController.php::UserController"
+    method_fqn = f"{class_fqn_graph}::store"
+
+    nodes = [
+        CodeNode(
+            fqn=endpoint_fqn, name="POST /users", label="Endpoint",
+            repo=repo, file_path="routes/api.php", language="php",
+            start_line=5, end_line=5,
+            properties={"http_method": "POST", "path": "/users"},
+        ),
+    ]
+    if include_function:
+        nodes += [
+            CodeNode(
+                fqn=class_fqn_graph, name="UserController", label="Class",
+                repo=repo, file_path="app/Http/Controllers/UserController.php",
+                language="php", start_line=10, end_line=50,
+            ),
+            CodeNode(
+                fqn=method_fqn, name="store", label="Function",
+                repo=repo, file_path="app/Http/Controllers/UserController.php",
+                language="php", start_line=20, end_line=30,
+            ),
+        ]
+    await pg_store.upsert_nodes(nodes)
+    return repo, endpoint_fqn, method_fqn
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_load_handlers_emits_real_edge_when_function_exists(pg_store):
+    # Given: a repo containing an Endpoint and a matching Function node
+    from code_graph.resolver import ResolverLoader
+
+    repo, endpoint_fqn, method_fqn = await _seed_handler_graph(pg_store, include_function=True)
+    try:
+        intents = [HandlerIntent(
+            endpoint_fqn=endpoint_fqn,
+            target_class_fqn="App\\Http\\Controllers\\UserController",
+            target_method="store",
+            file_path="routes/api.php",
+            line=5,
+        )]
+
+        # When: load_handlers runs on those intents
+        loader = ResolverLoader(pg_store)
+        await loader.load_handlers(repo, intents)
+
+        # Then: one HANDLED_BY edge points from the Endpoint to the real Function fqn
+        rows = await pg_store.query(
+            """
+            SELECT to_fqn FROM edges
+            WHERE from_fqn = %(ep)s AND rel_type = 'HANDLED_BY'
+            """,
+            {"ep": endpoint_fqn},
+        )
+        assert len(rows) == 1
+        assert rows[0]["to_fqn"] == method_fqn
+
+        # And: no Unresolved node was created
+        unresolved = await pg_store.query(
+            "SELECT count(*) AS cnt FROM nodes WHERE label = 'Unresolved' AND repo = %(r)s",
+            {"r": repo},
+        )
+        assert unresolved[0]["cnt"] == 0
+    finally:
+        await pg_store.clear_repo(repo)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_load_handlers_creates_unresolved_when_function_missing(pg_store):
+    # Given: a repo containing only the Endpoint — the target Function is absent
+    from code_graph.resolver import ResolverLoader
+
+    repo, endpoint_fqn, _ = await _seed_handler_graph(pg_store, include_function=False)
+    try:
+        intents = [HandlerIntent(
+            endpoint_fqn=endpoint_fqn,
+            target_class_fqn="App\\Http\\Controllers\\GhostController",
+            target_method="missing",
+            file_path="routes/api.php",
+            line=7,
+        )]
+
+        # When: load_handlers cannot resolve the target
+        await ResolverLoader(pg_store).load_handlers(repo, intents)
+
+        # Then: an Unresolved node exists with the handler_target_missing reason
+        rows = await pg_store.query(
+            """
+            SELECT fqn, props->>'reason' AS reason
+            FROM nodes
+            WHERE label = 'Unresolved' AND repo = %(r)s
+            """,
+            {"r": repo},
+        )
+        assert len(rows) == 1
+        assert rows[0]["reason"] == "handler_target_missing"
+        assert "GhostController::missing" in rows[0]["fqn"]
+
+        # And: the HANDLED_BY edge points at that Unresolved node
+        edges = await pg_store.query(
+            """
+            SELECT to_fqn FROM edges
+            WHERE from_fqn = %(ep)s AND rel_type = 'HANDLED_BY'
+            """,
+            {"ep": endpoint_fqn},
+        )
+        assert len(edges) == 1
+        assert edges[0]["to_fqn"] == rows[0]["fqn"]
+    finally:
+        # Clean up: Unresolved node falls under repo, so clear_repo covers it
+        await pg_store.clear_repo(repo)

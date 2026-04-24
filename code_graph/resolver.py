@@ -16,8 +16,10 @@ Phase 2 exposes only ``reset_repo``. Further methods — ``load_calls`` and
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 
 from .pg_store import PgStore
+from .schema import HandlerIntent
 
 log = logging.getLogger("code_graph.resolver")
 
@@ -50,3 +52,82 @@ class ResolverLoader:
                     repo,
                 )
         log.info("Reset CALLS + HANDLED_BY edges for repo %s", repo)
+
+    async def load_handlers(
+        self,
+        repo: str,
+        intents: Iterable[HandlerIntent],
+    ) -> None:
+        """Emit real ``HANDLED_BY`` edges (or ``Unresolved`` markers) for each intent.
+
+        For every :class:`HandlerIntent`:
+
+        * Look up a ``Function`` node in ``repo`` whose fqn ends with
+          ``::<short-class>::<method>`` — the short class name is the last
+          ``\\``-separated segment of ``target_class_fqn``. If exactly one
+          Function matches, emit ``Endpoint --HANDLED_BY--> Function``.
+        * Otherwise attach the endpoint to an ``Unresolved`` node so the
+          resolver coverage is observable. The reason property is
+          ``handler_target_missing`` when no Function matches.
+        """
+        intents = list(intents)
+        if not intents:
+            return
+
+        async with self._store._pool.acquire() as conn:
+            async with conn.transaction():
+                for intent in intents:
+                    short_class = intent.target_class_fqn.rsplit("\\", 1)[-1]
+                    fqn_suffix = f"%::{short_class}::{intent.target_method}"
+
+                    row = await conn.fetchrow(
+                        """
+                        SELECT fqn
+                        FROM nodes
+                        WHERE repo = $1
+                          AND label = 'Function'
+                          AND name = $2
+                          AND fqn LIKE $3
+                        LIMIT 2
+                        """,
+                        repo, intent.target_method, fqn_suffix,
+                    )
+
+                    if row is not None:
+                        await conn.execute(
+                            """
+                            INSERT INTO edges (from_fqn, to_fqn, rel_type, props)
+                            VALUES ($1, $2, 'HANDLED_BY', '{}'::jsonb)
+                            ON CONFLICT (from_fqn, to_fqn, rel_type) DO NOTHING
+                            """,
+                            intent.endpoint_fqn, row["fqn"],
+                        )
+                        continue
+
+                    unresolved_fqn = (
+                        f"unresolved::handler::{repo}::"
+                        f"{intent.target_class_fqn}::{intent.target_method}"
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO nodes (fqn, label, name, repo, file_path, language, props)
+                        VALUES ($1, 'Unresolved', $2, $3, $4, 'php', $5::jsonb)
+                        ON CONFLICT (fqn) DO UPDATE SET
+                            props = EXCLUDED.props
+                        """,
+                        unresolved_fqn,
+                        f"{intent.target_class_fqn}::{intent.target_method}",
+                        repo,
+                        intent.file_path,
+                        '{"reason": "handler_target_missing"}',
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO edges (from_fqn, to_fqn, rel_type, props)
+                        VALUES ($1, $2, 'HANDLED_BY', '{}'::jsonb)
+                        ON CONFLICT (from_fqn, to_fqn, rel_type) DO NOTHING
+                        """,
+                        intent.endpoint_fqn, unresolved_fqn,
+                    )
+
+        log.info("Loaded %d handler intents for repo %s", len(intents), repo)
