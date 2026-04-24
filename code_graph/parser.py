@@ -13,7 +13,7 @@ from .languages import (
     EXTENSION_TO_LANGUAGE,
     LANGUAGE_MAPPINGS,
 )
-from .schema import CodeNode, CodeRelationship
+from .schema import CodeNode, CodeRelationship, HandlerIntent
 
 
 def detect_language(file_path: str) -> str | None:
@@ -169,6 +169,7 @@ class FileParseResult:
         self.hash = hash
         self.nodes: list[CodeNode] = []
         self.relationships: list[CodeRelationship] = []
+        self.handler_intents: list[HandlerIntent] = []
 
 
 def parse_file(
@@ -177,11 +178,17 @@ def parse_file(
     source: bytes | None = None,
     *,
     skip_calls: bool = False,
+    emit_handler_intents: bool = False,
 ) -> FileParseResult | None:
     """Parse a PHP source file and extract code graph nodes and relationships.
 
     When ``skip_calls=True`` the parser does not emit placeholder ``CALLS``
     edges — call resolution is deferred to the PHPStan-based resolver.
+
+    When ``emit_handler_intents=True`` the Laravel route extractor collects
+    :class:`HandlerIntent` records into ``result.handler_intents`` instead of
+    appending placeholder ``HANDLED_BY`` edges. The resolver later verifies
+    the target Function node and emits the real edge.
 
     Returns None if the file is not PHP.
     """
@@ -383,7 +390,11 @@ def parse_file(
 
     # Laravel route extractor (framework-specific post-processing)
     from .extractors.laravel_routes import extract_laravel_routes
-    extract_laravel_routes(tree, source, file_path, repo, result.nodes, result.relationships)
+    extract_laravel_routes(
+        tree, source, file_path, repo, result.nodes, result.relationships,
+        emit_handler_intents=emit_handler_intents,
+        intents=result.handler_intents if emit_handler_intents else None,
+    )
 
     return result
 
