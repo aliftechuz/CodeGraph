@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import tree_sitter_language_pack as tslp
 
 from code_graph.extractors.laravel_routes import extract_laravel_routes
@@ -36,3 +37,26 @@ Route::get('/users', [UserController::class, 'index']);
     assert len(handled) == 1
     assert handled[0].from_fqn == ep.fqn
     assert handled[0].to_fqn.endswith("UserController::index")
+
+
+@pytest.mark.parametrize("verb,expected", [
+    ("get",    "GET"),
+    ("post",   "POST"),
+    ("put",    "PUT"),
+    ("delete", "DELETE"),
+])
+def test_all_http_methods_supported(verb, expected):
+    source = f"""<?php
+use Illuminate\\Support\\Facades\\Route;
+use App\\Http\\Controllers\\FooController;
+
+Route::{verb}('/foo', [FooController::class, 'handle']);
+""".encode()
+    tree = _parse_php(source)
+    nodes: list[CodeNode] = []
+    rels: list[CodeRelationship] = []
+    extract_laravel_routes(tree, source, "routes/api.php", "test_repo", nodes, rels)
+
+    endpoints = [n for n in nodes if n.label == "Endpoint"]
+    assert len(endpoints) == 1
+    assert endpoints[0].properties["http_method"] == expected
