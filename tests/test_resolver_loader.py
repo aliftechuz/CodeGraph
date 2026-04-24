@@ -118,6 +118,72 @@ async def test_reset_repo_deletes_only_calls_and_handled_by_in_target_repo(pg_st
         await pg_store.clear_repo(repo_b)
 
 
+@pytest.mark.asyncio(loop_scope="module")
+async def test_reset_repo_cleans_orphan_edges_with_matching_repo_prefix(pg_store):
+    # Given: the repo has a normal Function node + a CALLS edge from that node,
+    # AND an orphan CALLS edge whose from_fqn uses the repo prefix but does NOT
+    # exist as a node (models the historical phantom-caller leftovers — methods
+    # inherited from traits/parent classes that PHPStan saw but tree-sitter did
+    # not extract as Function nodes).
+    from code_graph.resolver import ResolverLoader
+
+    repo = "resolver_orphan"
+    real_caller = f"{repo}::app/Real.php::RealCaller::handle"
+    phantom_caller = f"{repo}::app/Ghost.php::GhostModel::boot"
+    callee = f"{repo}::app/Target.php::Target::hit"
+
+    from code_graph.schema import CodeNode, CodeRelationship
+    await pg_store.upsert_nodes([
+        CodeNode(fqn=real_caller, name="handle", label="Function",
+                 repo=repo, file_path="app/Real.php", language="php",
+                 start_line=1, end_line=5),
+        CodeNode(fqn=callee, name="hit", label="Function",
+                 repo=repo, file_path="app/Target.php", language="php",
+                 start_line=1, end_line=3),
+    ])
+    await pg_store.upsert_relationships([
+        CodeRelationship(from_fqn=real_caller, to_fqn=callee, rel_type="CALLS"),
+    ])
+    # Direct-insert the orphan edge — no node exists for phantom_caller.
+    async with pg_store._pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO edges (from_fqn, to_fqn, rel_type, props)
+            VALUES ($1, $2, 'CALLS', '{}'::jsonb)
+            ON CONFLICT DO NOTHING
+            """,
+            phantom_caller, callee,
+        )
+
+    try:
+        # Pre-condition sanity: both edges exist
+        async with pg_store._pool.acquire() as conn:
+            total = await conn.fetchval(
+                "SELECT count(*) FROM edges WHERE rel_type = 'CALLS' AND from_fqn LIKE $1",
+                f"{repo}::%",
+            )
+            assert total == 2
+
+        # When: reset_repo is called for this repo
+        await ResolverLoader(pg_store).reset_repo(repo)
+
+        # Then: BOTH edges are gone — the orphan must be cleaned even though
+        # its from_fqn has no matching node. This is the Fix 2 regression.
+        async with pg_store._pool.acquire() as conn:
+            remaining = await conn.fetchval(
+                "SELECT count(*) FROM edges WHERE rel_type = 'CALLS' AND from_fqn LIKE $1",
+                f"{repo}::%",
+            )
+            assert remaining == 0, "reset_repo must cleanup orphan edges by repo prefix"
+    finally:
+        await pg_store.clear_repo(repo)
+        async with pg_store._pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM edges WHERE from_fqn LIKE $1 OR to_fqn LIKE $1",
+                f"{repo}::%",
+            )
+
+
 # ── load_handlers ──────────────────────────────────────────────────────────
 
 async def _seed_handler_graph(pg_store, *, include_function: bool):
