@@ -117,8 +117,15 @@ class Indexer:
                     stats["skipped"] += 1
                     return
 
-                # Fix file_path to be relative
+                # Normalise paths to repo-relative form.
+                # Parser emits absolute paths in both fqn and file_path; if we
+                # leave fqn absolute, the CONTAINS_FILE edge below (which uses
+                # relative path) would not match this File node and Postgres
+                # would create an orphan "Unknown" placeholder — duplicating
+                # every indexed file.
                 for node in result.nodes:
+                    if str(fpath) in node.fqn:
+                        node.fqn = node.fqn.replace(str(fpath), rel_path)
                     if node.file_path == str(fpath):
                         node.file_path = rel_path
                 for rel in result.relationships:
