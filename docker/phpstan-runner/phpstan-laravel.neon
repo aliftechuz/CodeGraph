@@ -1,0 +1,5 @@
+includes:
+    - phpstan.neon
+    # Larastan gives PHPStan Laravel-aware type inference — facades, Eloquent
+    # dynamic methods, route handlers. Requires a real Laravel tree under /src.
+    - vendor/larastan/larastan/extension.neon

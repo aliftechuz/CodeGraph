@@ -1,0 +1,20 @@
+parameters:
+    level: 0
+    paths:
+        - /src
+    # We only care about the custom rule's side-effect (JSONL emission).
+    # Everything else is noise.
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        - '#.*#'
+    excludePaths:
+        - /src/vendor
+        - /src/storage
+        - /src/bootstrap/cache
+        - /src/node_modules
+        - /src/public
+
+services:
+    - class: CodeGraph\PHPStan\CodeGraphCallRule
+      tags:
+          - phpstan.rules.rule
