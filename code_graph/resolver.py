@@ -37,19 +37,30 @@ class ResolverLoader:
     async def reset_repo(self, repo: str) -> None:
         """Delete all ``CALLS`` and ``HANDLED_BY`` edges that originate in ``repo``.
 
-        Scopes by the ``from_fqn`` node's ``repo`` column so IMPORTS and other
-        edge types survive the reset. Called before a full rebuild of resolved
-        edges for a single repository so the load is idempotent.
+        Matches by either:
+
+        * the ``from_fqn`` node's ``repo`` column (normal case), or
+        * the ``from_fqn`` FQN prefix (catches orphan edges whose source node no
+          longer exists in ``nodes`` — e.g. historical records from phantom
+          callers like inherited ``Model::boot`` methods).
+
+        IMPORTS and other edge types survive the reset. Called before a full
+        rebuild of resolved edges for a single repository so the load is
+        idempotent and self-healing.
         """
+        fqn_prefix = f"{repo}::%"
         async with self._store._pool.acquire() as conn:
             async with conn.transaction():
                 await conn.execute(
                     """
                     DELETE FROM edges
                     WHERE rel_type IN ('CALLS', 'HANDLED_BY')
-                      AND from_fqn IN (SELECT fqn FROM nodes WHERE repo = $1)
+                      AND (
+                           from_fqn IN (SELECT fqn FROM nodes WHERE repo = $1)
+                           OR from_fqn LIKE $2
+                      )
                     """,
-                    repo,
+                    repo, fqn_prefix,
                 )
         log.info("Reset CALLS + HANDLED_BY edges for repo %s", repo)
 
