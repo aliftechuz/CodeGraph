@@ -236,3 +236,142 @@ async def test_load_handlers_creates_unresolved_when_function_missing(pg_store):
     finally:
         # Clean up: Unresolved node falls under repo, so clear_repo covers it
         await pg_store.clear_repo(repo)
+
+
+# ── load_calls ─────────────────────────────────────────────────────────────
+
+async def _seed_call_graph(pg_store, *, include_callee: bool):
+    """Seed two Function nodes (caller + optional callee) for load_calls tests."""
+    repo = "resolver_calls"
+    caller_fqn = f"{repo}::app/Foo.php::FooService::handle"
+    callee_fqn = f"{repo}::app/Bar.php::BarRepository::find"
+
+    nodes = [
+        CodeNode(
+            fqn=caller_fqn, name="handle", label="Function",
+            repo=repo, file_path="app/Foo.php", language="php",
+            start_line=1, end_line=10,
+        ),
+    ]
+    if include_callee:
+        nodes.append(CodeNode(
+            fqn=callee_fqn, name="find", label="Function",
+            repo=repo, file_path="app/Bar.php", language="php",
+            start_line=1, end_line=5,
+        ))
+    await pg_store.upsert_nodes(nodes)
+    return repo, caller_fqn, callee_fqn
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_load_calls_emits_real_edge_when_callee_exists(pg_store):
+    # Given: caller + callee Function nodes already exist, and a PHPStan record
+    from code_graph.resolver import ResolverLoader
+
+    repo, caller_fqn, callee_fqn = await _seed_call_graph(pg_store, include_callee=True)
+    try:
+        records = [{
+            "from": caller_fqn,
+            "to": callee_fqn,
+            "kind": "call",
+            "line": 12,
+        }]
+
+        # When: load_calls ingests the JSONL record
+        await ResolverLoader(pg_store).load_calls(repo, records)
+
+        # Then: a CALLS edge points from caller to callee
+        rows = await pg_store.query(
+            """
+            SELECT to_fqn FROM edges
+            WHERE from_fqn = %(f)s AND rel_type = 'CALLS'
+            """,
+            {"f": caller_fqn},
+        )
+        assert len(rows) == 1
+        assert rows[0]["to_fqn"] == callee_fqn
+
+        # And: no Unresolved node was created
+        unresolved = await pg_store.query(
+            "SELECT count(*) AS cnt FROM nodes WHERE label = 'Unresolved' AND repo = %(r)s",
+            {"r": repo},
+        )
+        assert unresolved[0]["cnt"] == 0
+    finally:
+        await pg_store.clear_repo(repo)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_load_calls_creates_unresolved_for_mixed_type_reason(pg_store):
+    # Given: caller exists but PHPStan could not infer the target type
+    from code_graph.resolver import ResolverLoader
+
+    repo, caller_fqn, _ = await _seed_call_graph(pg_store, include_callee=False)
+    try:
+        records = [{
+            "from": caller_fqn,
+            "reason": "mixed_type",
+            "name": "doSomething",
+            "line": 42,
+        }]
+
+        # When: load_calls processes the unresolved record
+        await ResolverLoader(pg_store).load_calls(repo, records)
+
+        # Then: an Unresolved node captures the reason
+        rows = await pg_store.query(
+            """
+            SELECT fqn, props->>'reason' AS reason
+            FROM nodes
+            WHERE label = 'Unresolved' AND repo = %(r)s
+            """,
+            {"r": repo},
+        )
+        assert len(rows) == 1
+        assert rows[0]["reason"] == "mixed_type"
+
+        # And: a CALLS edge points from caller to that Unresolved node
+        edges = await pg_store.query(
+            """
+            SELECT to_fqn FROM edges
+            WHERE from_fqn = %(f)s AND rel_type = 'CALLS'
+            """,
+            {"f": caller_fqn},
+        )
+        assert len(edges) == 1
+        assert edges[0]["to_fqn"] == rows[0]["fqn"]
+    finally:
+        await pg_store.clear_repo(repo)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_load_calls_marks_missing_target_as_unknown(pg_store):
+    # Given: caller exists, PHPStan resolved a `to` that is NOT in the graph
+    from code_graph.resolver import ResolverLoader
+
+    repo, caller_fqn, _ = await _seed_call_graph(pg_store, include_callee=False)
+    try:
+        records = [{
+            "from": caller_fqn,
+            "to": f"{repo}::app/Ghost.php::GhostService::vanish",
+            "kind": "call",
+            "line": 17,
+        }]
+
+        # When: load_calls runs against a graph without the callee
+        await ResolverLoader(pg_store).load_calls(repo, records)
+
+        # Then: the caller gets a CALLS edge to an Unresolved node with unknown_target reason
+        rows = await pg_store.query(
+            """
+            SELECT n.props->>'reason' AS reason
+            FROM nodes n
+            JOIN edges e ON e.to_fqn = n.fqn
+            WHERE e.from_fqn = %(f)s AND e.rel_type = 'CALLS' AND n.label = 'Unresolved'
+            """,
+            {"f": caller_fqn},
+        )
+        assert len(rows) == 1
+        assert rows[0]["reason"] == "unknown_target"
+    finally:
+        await pg_store.clear_repo(repo)

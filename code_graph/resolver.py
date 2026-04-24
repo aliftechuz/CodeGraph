@@ -131,3 +131,87 @@ class ResolverLoader:
                     )
 
         log.info("Loaded %d handler intents for repo %s", len(intents), repo)
+
+    async def load_calls(
+        self,
+        repo: str,
+        records: Iterable[dict],
+    ) -> None:
+        """Emit real ``CALLS`` edges (or ``Unresolved`` markers) from PHPStan records.
+
+        Each record is a JSONL row produced by the PHPStan rule, of shape::
+
+            {"from": <fqn>, "to": <fqn>, "kind": "call", "line": <int>}
+
+        Unresolved rows carry a ``reason`` string instead of ``to``
+        (``mixed_type``, ``union_type``, ``closure``, ``unknown_class``,
+        ``dynamic_name``). For every record:
+
+        * ``to`` points at an existing ``Function`` fqn → real ``CALLS`` edge.
+        * ``to`` missing / no match → ``Unresolved`` node with ``reason`` prop
+          plus ``CALLS`` edge to it, so coverage stays observable.
+        """
+        records = list(records)
+        if not records:
+            return
+
+        async with self._store._pool.acquire() as conn:
+            async with conn.transaction():
+                for rec in records:
+                    caller = rec.get("from")
+                    if not caller:
+                        continue
+
+                    target = rec.get("to")
+                    if target:
+                        exists = await conn.fetchval(
+                            """
+                            SELECT 1 FROM nodes
+                            WHERE fqn = $1 AND label = 'Function' AND repo = $2
+                            LIMIT 1
+                            """,
+                            target, repo,
+                        )
+                        if exists:
+                            await conn.execute(
+                                """
+                                INSERT INTO edges (from_fqn, to_fqn, rel_type, props)
+                                VALUES ($1, $2, 'CALLS', $3::jsonb)
+                                ON CONFLICT (from_fqn, to_fqn, rel_type) DO NOTHING
+                                """,
+                                caller, target,
+                                _json_props({"line": rec.get("line")}),
+                            )
+                            continue
+                        reason = "unknown_target"
+                    else:
+                        reason = rec.get("reason") or "unknown"
+
+                    target_label = rec.get("to_hint") or rec.get("name") or reason
+                    unresolved_fqn = f"unresolved::call::{repo}::{caller}::{target_label}"
+                    await conn.execute(
+                        """
+                        INSERT INTO nodes (fqn, label, name, repo, language, props)
+                        VALUES ($1, 'Unresolved', $2, $3, 'php', $4::jsonb)
+                        ON CONFLICT (fqn) DO UPDATE SET
+                            props = EXCLUDED.props
+                        """,
+                        unresolved_fqn, target_label, repo,
+                        _json_props({"reason": reason}),
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO edges (from_fqn, to_fqn, rel_type, props)
+                        VALUES ($1, $2, 'CALLS', $3::jsonb)
+                        ON CONFLICT (from_fqn, to_fqn, rel_type) DO NOTHING
+                        """,
+                        caller, unresolved_fqn,
+                        _json_props({"line": rec.get("line"), "reason": reason}),
+                    )
+
+        log.info("Loaded %d call records for repo %s", len(records), repo)
+
+
+def _json_props(d: dict) -> str:
+    import json
+    return json.dumps({k: v for k, v in d.items() if v is not None})
