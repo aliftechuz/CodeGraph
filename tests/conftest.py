@@ -11,7 +11,7 @@ from testcontainers.postgres import PostgresContainer
 from code_graph.pg_store import PgStore
 
 
-@pytest_asyncio.fixture(scope="module")
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def pg_store():
     """Fresh Postgres container + PgStore, torn down at module end."""
     # Use pgvector image so pg_trgm + vector are available out of the box.

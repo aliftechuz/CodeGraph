@@ -11,13 +11,13 @@ import pytest
 from code_graph.schema import CodeNode, CodeRelationship
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_schema_is_idempotent(pg_store):
     # connect() already ran once in the fixture; running it again must not error.
     await pg_store.connect()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_upsert_and_query_nodes(pg_store):
     repo = "test_repo_nodes"
     nodes = [
@@ -45,7 +45,7 @@ async def test_upsert_and_query_nodes(pg_store):
     await pg_store.clear_repo(repo)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_upsert_relationships_creates_placeholders(pg_store):
     repo = "test_repo_rels"
     caller = CodeNode(fqn=f"{repo}::src/a.py::caller", name="caller",
@@ -77,7 +77,7 @@ async def test_upsert_relationships_creates_placeholders(pg_store):
     await pg_store.query("DELETE FROM nodes WHERE fqn = 'call::unknown_target'")
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_clear_file_removes_nodes_and_edges(pg_store):
     repo = "test_repo_clearfile"
     file_path = "src/b.py"
@@ -105,7 +105,7 @@ async def test_clear_file_removes_nodes_and_edges(pg_store):
     assert rel[0]["cnt"] == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_get_stats(pg_store):
     repo = "test_repo_stats"
     await pg_store.upsert_nodes([
@@ -121,7 +121,7 @@ async def test_get_stats(pg_store):
     await pg_store.clear_repo(repo)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_search_code_finds_by_partial_name(pg_store):
     repo = "test_repo_search"
     await pg_store.upsert_nodes([
@@ -137,7 +137,7 @@ async def test_search_code_finds_by_partial_name(pg_store):
     await pg_store.clear_repo(repo)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_list_services_returns_repos(pg_store):
     repo = "test_repo_list"
     await pg_store.upsert_nodes([
@@ -151,7 +151,7 @@ async def test_list_services_returns_repos(pg_store):
     await pg_store.clear_repo(repo)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_find_callers(pg_store):
     repo = "test_repo_callers"
     caller = CodeNode(fqn=f"{repo}::caller", name="doWork",
