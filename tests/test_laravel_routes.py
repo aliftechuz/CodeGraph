@@ -105,3 +105,29 @@ Route::prefix('cb')
         "cb/ban-status":   "GET",
         "cb/cb_agreements": "POST",
     }
+
+
+def test_chained_middleware_is_ignored_but_route_extracted():
+    source = b"""<?php
+use Illuminate\\Support\\Facades\\Route;
+use App\\Http\\Controllers\\FooController;
+use App\\Http\\Middleware\\JwtClientAuthMiddleware;
+
+Route::get('/client/limits', [FooController::class, 'limits'])
+    ->middleware([JwtClientAuthMiddleware::class]);
+
+Route::post('/client/notify', [FooController::class, 'notify'])
+    ->middleware(JwtClientAuthMiddleware::class);
+"""
+    tree = _parse_php(source)
+    nodes: list[CodeNode] = []
+    rels: list[CodeRelationship] = []
+    extract_laravel_routes(tree, source, "routes/api.php", "test_repo", nodes, rels)
+
+    endpoints = [n for n in nodes if n.label == "Endpoint"]
+    assert len(endpoints) == 2
+    paths = sorted(e.properties["path"] for e in endpoints)
+    assert paths == ["/client/limits", "/client/notify"]
+
+    handled = [r for r in rels if r.rel_type == "HANDLED_BY"]
+    assert len(handled) == 2
