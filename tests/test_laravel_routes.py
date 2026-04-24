@@ -79,3 +79,29 @@ Route::get('/ban-status', [CbController::class, 'checkClientBanStatus']);
     assert handled[0].to_fqn == (
         "handler::App\\Http\\Controllers\\ApiGate\\CB\\CbController::checkClientBanStatus"
     )
+
+
+def test_prefix_group_propagates_into_nested_routes():
+    source = b"""<?php
+use Illuminate\\Support\\Facades\\Route;
+use App\\Http\\Controllers\\CbController;
+
+Route::prefix('cb')
+    ->group(function () {
+        Route::get('ban-status', [CbController::class, 'checkBan']);
+        Route::post('cb_agreements', [CbController::class, 'store']);
+    });
+"""
+    tree = _parse_php(source)
+    nodes: list[CodeNode] = []
+    rels: list[CodeRelationship] = []
+    extract_laravel_routes(tree, source, "routes/api.php", "test_repo", nodes, rels)
+
+    endpoints = {
+        n.properties["path"]: n.properties["http_method"]
+        for n in nodes if n.label == "Endpoint"
+    }
+    assert endpoints == {
+        "cb/ban-status":   "GET",
+        "cb/cb_agreements": "POST",
+    }

@@ -117,21 +117,80 @@ def _extract_handler_from_array(array_node, source: bytes, use_map: dict[str, st
     return f"{resolved_cls}::{method_text}"
 
 
+def _is_prefix_group(node, source: bytes) -> tuple[str, object] | None:
+    """If node is ``Route::prefix('X')->group(fn)`` (possibly with a longer
+    member-call chain rooted at ``Route::prefix``), return ``(prefix, closure_node)``.
+    Otherwise None.
+    """
+    if node.type != "member_call_expression":
+        return None
+    name_node = node.child_by_field_name("name")
+    if name_node is None or name_node.text != b"group":
+        return None
+
+    args = _arguments_of(node)
+    closure = None
+    for a in _argument_children(args):
+        if a.type in (
+            "anonymous_function",
+            "anonymous_function_creation_expression",
+            "arrow_function",
+        ):
+            closure = a
+            break
+    if closure is None:
+        return None
+
+    # Walk down object chain looking for Route::prefix(...)
+    obj = node.child_by_field_name("object")
+    prefix_value: str | None = None
+    while obj is not None:
+        if obj.type == "scoped_call_expression":
+            scope = obj.child_by_field_name("scope")
+            nm = obj.child_by_field_name("name")
+            if (scope is not None and scope.text == b"Route"
+                    and nm is not None and nm.text == b"prefix"):
+                prefix_args = list(_argument_children(_arguments_of(obj)))
+                if prefix_args:
+                    prefix_value = _strip_quotes(_node_text(prefix_args[0], source))
+            break
+        if obj.type == "member_call_expression":
+            obj = obj.child_by_field_name("object")
+            continue
+        break
+
+    if prefix_value is None:
+        return None
+    return prefix_value, closure
+
+
+def _join_prefix(stack: list[str], path: str) -> str:
+    parts = [p.strip("/") for p in stack if p is not None]
+    parts = [p for p in parts if p]
+    rest = path.lstrip("/")
+    joined = "/".join(parts + ([rest] if rest else []))
+    if path.startswith("/"):
+        return "/" + joined if not joined.startswith("/") else joined
+    return joined
+
+
 def _emit_endpoint(
     method: str,
     path: str,
     handler: str | None,
     route_node,
+    prefix_stack: list[str],
     file_path: str,
     repo: str,
     nodes: list[CodeNode],
     relationships: list[CodeRelationship],
 ) -> None:
     http_method = method.upper()
-    fqn = f"{repo}::{file_path}::endpoint::{http_method}::{path}"
+    full_path = _join_prefix(prefix_stack, path)
+    fqn = f"{repo}::{file_path}::endpoint::{http_method}::{full_path}"
     endpoint = CodeNode(
         fqn=fqn,
-        name=f"{http_method} {path}",
+        name=f"{http_method} {full_path}",
         label="Endpoint",
         file_path=file_path,
         start_line=route_node.start_point[0] + 1,
@@ -140,7 +199,7 @@ def _emit_endpoint(
         repo=repo,
         properties={
             "http_method": http_method,
-            "path": path,
+            "path": full_path,
             "protocol": "REST",
             "framework": "laravel",
         },
@@ -157,7 +216,25 @@ def _emit_endpoint(
         )
 
 
-def _walk(node, source, file_path, repo, use_map, nodes, relationships):
+def _walk(node, source, file_path, repo, use_map, prefix_stack, nodes, relationships):
+    # 1. Route::prefix('x')->group(fn) — recurse into closure body with extra prefix
+    pg = _is_prefix_group(node, source)
+    if pg is not None:
+        prefix_value, closure = pg
+        # anonymous_function has body as ``compound_statement`` child
+        body = closure.child_by_field_name("body")
+        if body is None:
+            for c in closure.children:
+                if c.type == "compound_statement":
+                    body = c
+                    break
+        targets = [body] if body is not None else list(closure.children)
+        for child in targets:
+            _walk(child, source, file_path, repo, use_map,
+                  prefix_stack + [prefix_value], nodes, relationships)
+        return
+
+    # 2. Route::METHOD(...)
     match = _is_route_scoped_call(node)
     if match is not None:
         method, args = match
@@ -166,11 +243,14 @@ def _walk(node, source, file_path, repo, use_map, nodes, relationships):
             if len(arg_list) >= 2:
                 path = _strip_quotes(_node_text(arg_list[0], source))
                 handler = _extract_handler_from_array(arg_list[1], source, use_map)
-                _emit_endpoint(method, path, handler, node, file_path, repo, nodes, relationships)
+                _emit_endpoint(
+                    method, path, handler, node, prefix_stack,
+                    file_path, repo, nodes, relationships,
+                )
             return
 
     for child in node.children:
-        _walk(child, source, file_path, repo, use_map, nodes, relationships)
+        _walk(child, source, file_path, repo, use_map, prefix_stack, nodes, relationships)
 
 
 def extract_laravel_routes(
@@ -184,4 +264,4 @@ def extract_laravel_routes(
     """Append Endpoint nodes and HANDLED_BY edges found in the PHP AST."""
     root = tree.root_node
     use_map = _collect_use_map(root, source)
-    _walk(root, source, file_path, repo, use_map, nodes, relationships)
+    _walk(root, source, file_path, repo, use_map, [], nodes, relationships)
