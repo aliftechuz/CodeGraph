@@ -6,7 +6,7 @@ PHP AST. Call from parser.parse_file() after the main walk, for PHP files only.
 
 from __future__ import annotations
 
-from code_graph.schema import CodeNode, CodeRelationship
+from code_graph.schema import CodeNode, CodeRelationship, HandlerIntent
 
 _HTTP_METHODS = {"get", "post", "put", "delete"}
 
@@ -184,6 +184,9 @@ def _emit_endpoint(
     repo: str,
     nodes: list[CodeNode],
     relationships: list[CodeRelationship],
+    *,
+    emit_handler_intents: bool = False,
+    intents: list[HandlerIntent] | None = None,
 ) -> None:
     http_method = method.upper()
     full_path = _join_prefix(prefix_stack, path)
@@ -206,17 +209,38 @@ def _emit_endpoint(
     )
     nodes.append(endpoint)
 
-    if handler:
-        relationships.append(
-            CodeRelationship(
-                from_fqn=fqn,
-                to_fqn=f"handler::{handler}",
-                rel_type="HANDLED_BY",
+    if not handler:
+        return
+
+    if emit_handler_intents and intents is not None:
+        target_class, sep, target_method = handler.rpartition("::")
+        if sep and target_class and target_method:
+            intents.append(
+                HandlerIntent(
+                    endpoint_fqn=fqn,
+                    target_class_fqn=target_class,
+                    target_method=target_method,
+                    file_path=file_path,
+                    line=route_node.start_point[0] + 1,
+                )
             )
+        return
+
+    relationships.append(
+        CodeRelationship(
+            from_fqn=fqn,
+            to_fqn=f"handler::{handler}",
+            rel_type="HANDLED_BY",
         )
+    )
 
 
-def _walk(node, source, file_path, repo, use_map, prefix_stack, nodes, relationships):
+def _walk(
+    node, source, file_path, repo, use_map, prefix_stack, nodes, relationships,
+    *,
+    emit_handler_intents: bool = False,
+    intents: list[HandlerIntent] | None = None,
+):
     # 1. Route::prefix('x')->group(fn) — recurse into closure body with extra prefix
     pg = _is_prefix_group(node, source)
     if pg is not None:
@@ -231,7 +255,8 @@ def _walk(node, source, file_path, repo, use_map, prefix_stack, nodes, relations
         targets = [body] if body is not None else list(closure.children)
         for child in targets:
             _walk(child, source, file_path, repo, use_map,
-                  prefix_stack + [prefix_value], nodes, relationships)
+                  prefix_stack + [prefix_value], nodes, relationships,
+                  emit_handler_intents=emit_handler_intents, intents=intents)
         return
 
     # 2. Route::METHOD(...)
@@ -246,11 +271,13 @@ def _walk(node, source, file_path, repo, use_map, prefix_stack, nodes, relations
                 _emit_endpoint(
                     method, path, handler, node, prefix_stack,
                     file_path, repo, nodes, relationships,
+                    emit_handler_intents=emit_handler_intents, intents=intents,
                 )
             return
 
     for child in node.children:
-        _walk(child, source, file_path, repo, use_map, prefix_stack, nodes, relationships)
+        _walk(child, source, file_path, repo, use_map, prefix_stack, nodes, relationships,
+              emit_handler_intents=emit_handler_intents, intents=intents)
 
 
 def extract_laravel_routes(
@@ -260,8 +287,21 @@ def extract_laravel_routes(
     repo: str,
     nodes: list[CodeNode],
     relationships: list[CodeRelationship],
+    *,
+    emit_handler_intents: bool = False,
+    intents: list[HandlerIntent] | None = None,
 ) -> None:
-    """Append Endpoint nodes and HANDLED_BY edges found in the PHP AST."""
+    """Append Endpoint nodes and HANDLED_BY edges found in the PHP AST.
+
+    When ``emit_handler_intents=True`` and an ``intents`` list is supplied, the
+    extractor appends a :class:`HandlerIntent` record for each route→controller
+    binding instead of an ``HANDLED_BY`` placeholder edge. The resolver
+    (``ResolverLoader.load_handlers``) later verifies that the target Function
+    node exists in the graph and emits the real ``HANDLED_BY`` edge.
+    """
     root = tree.root_node
     use_map = _collect_use_map(root, source)
-    _walk(root, source, file_path, repo, use_map, [], nodes, relationships)
+    _walk(
+        root, source, file_path, repo, use_map, [], nodes, relationships,
+        emit_handler_intents=emit_handler_intents, intents=intents,
+    )

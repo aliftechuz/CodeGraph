@@ -13,7 +13,7 @@ import pytest
 import tree_sitter_language_pack as tslp
 
 from code_graph.extractors.laravel_routes import extract_laravel_routes
-from code_graph.schema import CodeNode, CodeRelationship
+from code_graph.schema import CodeNode, CodeRelationship, HandlerIntent
 
 
 # ── Constants ──────────────────────────────────────────────────────────────
@@ -311,3 +311,72 @@ def test_malformed_php_does_not_raise():
     # We don't assert specific counts; the contract is "no crash".
     assert isinstance(nodes, list)
     assert isinstance(rels, list)
+
+
+# ── Intents mode (resolver handoff) ────────────────────────────────────────
+
+def _run_intents(
+    source: bytes,
+    file_path: str = DEFAULT_FILE,
+    repo: str = DEFAULT_REPO,
+) -> tuple[list[CodeNode], list[CodeRelationship], list[HandlerIntent]]:
+    """Run extractor in intents mode — collect HandlerIntent records instead of HANDLED_BY."""
+    tree = tslp.get_parser("php").parse(source)
+    nodes: list[CodeNode] = []
+    rels: list[CodeRelationship] = []
+    intents: list[HandlerIntent] = []
+    extract_laravel_routes(
+        tree, source, file_path, repo, nodes, rels,
+        emit_handler_intents=True, intents=intents,
+    )
+    return nodes, rels, intents
+
+
+def test_intents_mode_does_not_emit_handled_by_edges():
+    # Given: a single Route::get with a resolved controller
+    source = PHP_PRELUDE + b"""use App\\Http\\Controllers\\UserController;
+
+Route::get('/users', [UserController::class, 'index']);
+"""
+    # When: the extractor runs with emit_handler_intents=True
+    _, rels, intents = _run_intents(source)
+
+    # Then: no HANDLED_BY edges are produced; a HandlerIntent is collected instead
+    assert _handled_by(rels) == []
+    assert len(intents) == 1
+
+
+def test_intents_mode_captures_target_class_and_method():
+    # Given: a Route::post with a namespaced controller import
+    source = PHP_PRELUDE + b"""use App\\Http\\Controllers\\UserController;
+
+Route::post('/users', [UserController::class, 'store']);
+"""
+    # When: the extractor runs in intents mode with a non-default file path
+    nodes, _, intents = _run_intents(source, file_path="routes/api.php")
+
+    # Then: the HandlerIntent carries the resolved class FQN, method, endpoint link, and file location
+    assert len(intents) == 1
+    intent = intents[0]
+    endpoint = _endpoints(nodes)[0]
+    assert intent.endpoint_fqn == endpoint.fqn
+    assert intent.target_class_fqn == "App\\Http\\Controllers\\UserController"
+    assert intent.target_method == "store"
+    assert intent.file_path == "routes/api.php"
+    assert intent.line > 0
+
+
+def test_intents_mode_still_emits_endpoint_node():
+    # Given: a route declaration
+    source = PHP_PRELUDE + b"""use App\\Http\\Controllers\\UserController;
+
+Route::get('/users', [UserController::class, 'index']);
+"""
+    # When: the extractor runs in intents mode
+    nodes, _, _ = _run_intents(source)
+
+    # Then: the Endpoint node is still produced — only the handler edge is deferred
+    endpoints = _endpoints(nodes)
+    assert len(endpoints) == 1
+    assert endpoints[0].properties["http_method"] == "GET"
+    assert endpoints[0].properties["path"] == "/users"
