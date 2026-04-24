@@ -157,9 +157,6 @@ class Indexer:
                     stats["skipped"] += 1
                     return
 
-                if handler_intents is not None and getattr(result, "handler_intents", None):
-                    handler_intents.extend(result.handler_intents)
-
                 # Normalise paths to repo-relative form.
                 # Parser emits absolute paths in both fqn and file_path; if we
                 # leave fqn absolute, the CONTAINS_FILE edge below (which uses
@@ -176,6 +173,25 @@ class Indexer:
                         rel.from_fqn = rel.from_fqn.replace(str(fpath), rel_path)
                     if str(fpath) in rel.to_fqn:
                         rel.to_fqn = rel.to_fqn.replace(str(fpath), rel_path)
+
+                # Handler intents hold the endpoint FQN — normalise and accumulate
+                # so the resolver can write HANDLED_BY edges with repo-relative
+                # from_fqn that actually matches the Endpoint node.
+                if handler_intents is not None and getattr(result, "handler_intents", None):
+                    for intent in result.handler_intents:
+                        normalized_endpoint = intent.endpoint_fqn
+                        normalized_file = intent.file_path
+                        if str(fpath) in normalized_endpoint:
+                            normalized_endpoint = normalized_endpoint.replace(str(fpath), rel_path)
+                        if normalized_file == str(fpath):
+                            normalized_file = rel_path
+                        handler_intents.append(HandlerIntent(
+                            endpoint_fqn=normalized_endpoint,
+                            target_class_fqn=intent.target_class_fqn,
+                            target_method=intent.target_method,
+                            file_path=normalized_file,
+                            line=intent.line,
+                        ))
 
                 # Clear old data for this file, then upsert new
                 await self._store.clear_file(rel_path, repo)
