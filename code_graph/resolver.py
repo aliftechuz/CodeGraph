@@ -155,11 +155,24 @@ class ResolverLoader:
         if not records:
             return
 
+        skipped_phantom_caller = 0
         async with self._store._pool.acquire() as conn:
             async with conn.transaction():
                 for rec in records:
                     caller = rec.get("from")
                     if not caller:
+                        continue
+
+                    # Skip records whose caller isn't a Function node in our graph
+                    # (e.g. methods inherited from a parent class or trait that
+                    # tree-sitter never extracted as a standalone Function).
+                    # Emitting CALLS edges with such from_fqn would orphan them.
+                    caller_exists = await conn.fetchval(
+                        "SELECT 1 FROM nodes WHERE fqn = $1 AND label = 'Function' LIMIT 1",
+                        caller,
+                    )
+                    if not caller_exists:
+                        skipped_phantom_caller += 1
                         continue
 
                     target = rec.get("to")
@@ -209,7 +222,10 @@ class ResolverLoader:
                         _json_props({"line": rec.get("line"), "reason": reason}),
                     )
 
-        log.info("Loaded %d call records for repo %s", len(records), repo)
+        log.info(
+            "Loaded %d call records for repo %s (skipped %d phantom-caller)",
+            len(records) - skipped_phantom_caller, repo, skipped_phantom_caller,
+        )
 
 
 def _json_props(d: dict) -> str:

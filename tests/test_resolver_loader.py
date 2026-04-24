@@ -375,3 +375,43 @@ async def test_load_calls_marks_missing_target_as_unknown(pg_store):
         assert rows[0]["reason"] == "unknown_target"
     finally:
         await pg_store.clear_repo(repo)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_load_calls_skips_records_whose_caller_is_not_in_graph(pg_store):
+    # Given: only one real Function in the graph; PHPStan also emits calls from
+    # an inherited method (e.g. Eloquent's Model::boot) that has no Function node.
+    from code_graph.resolver import ResolverLoader
+
+    repo, caller_fqn, callee_fqn = await _seed_call_graph(pg_store, include_callee=True)
+    try:
+        phantom_caller = f"{repo}::app/Foo.php::FooModel::boot"
+        records = [
+            {"from": caller_fqn, "to": callee_fqn, "kind": "call", "line": 3},
+            {"from": phantom_caller, "to": callee_fqn, "kind": "call", "line": 99},
+            {"from": phantom_caller, "reason": "mixed_type", "name": "save", "line": 100},
+        ]
+
+        # When: load_calls processes the batch
+        await ResolverLoader(pg_store).load_calls(repo, records)
+
+        # Then: only the real caller produced an edge — phantom_caller records dropped
+        edges = await pg_store.query(
+            "SELECT from_fqn, to_fqn FROM edges WHERE rel_type = 'CALLS'",
+            {},
+        )
+        from_fqns = {r["from_fqn"] for r in edges}
+        assert caller_fqn in from_fqns
+        assert phantom_caller not in from_fqns
+
+        # And: no Unresolved node was created for phantom_caller's mixed_type record
+        unresolved = await pg_store.query(
+            """
+            SELECT fqn FROM nodes
+            WHERE label = 'Unresolved' AND repo = %(r)s AND fqn LIKE %(p)s
+            """,
+            {"r": repo, "p": f"%{phantom_caller}%"},
+        )
+        assert unresolved == []
+    finally:
+        await pg_store.clear_repo(repo)
