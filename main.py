@@ -9,18 +9,19 @@ import os
 from mcp.server.fastmcp import FastMCP
 
 from code_graph.indexer import Indexer
-from code_graph.neo4j_store import Neo4jStore
+from code_graph.pg_store import PgStore
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("code_graph")
 
 # ── Configuration ────────────────────────────────────────────────────────────
-NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
-NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "codegraph")
+PG_DSN = os.getenv(
+    "CODEGRAPH_PG_DSN",
+    "postgresql://codegraph:codegraph@localhost:5432/codegraph",
+)
 
 # ── Shared state ─────────────────────────────────────────────────────────────
-store = Neo4jStore(uri=NEO4J_URI, user=NEO4J_USER, password=NEO4J_PASSWORD)
+store = PgStore(dsn=PG_DSN)
 indexer = Indexer(store)
 
 # ── MCP Server ───────────────────────────────────────────────────────────────
@@ -31,7 +32,7 @@ mcp = FastMCP(
 
 
 async def _ensure_connected():
-    if store._driver is None:
+    if store._pool is None:
         await store.connect()
 
 
@@ -62,28 +63,38 @@ async def index_repository(
 
 
 @mcp.tool()
-async def query_code(cypher: str) -> str:
-    """Execute a Cypher query against the code knowledge graph.
+async def query_code(sql: str) -> str:
+    """Execute a SQL query against the code knowledge graph.
 
-    The graph contains nodes: Repository, Service, File, Module, Class, Function,
-    Variable, Endpoint, DatabaseTable, Event, ExternalAPI, BusinessRule.
+    Schema — two tables:
 
-    Relationships: CONTAINS_FILE, DEFINES, CONTAINS, HAS_METHOD, HAS_FIELD,
-    EXTENDS, IMPLEMENTS, CALLS, CALLS_EXTERNAL, EXPOSES, HANDLED_BY,
-    READS_FROM, WRITES_TO, PUBLISHES, SUBSCRIBES_TO, IMPORTS.
+    nodes(fqn PK, label, name, repo, file_path, start_line, end_line,
+          language, props JSONB)
+      label ∈ {Repository, Service, File, Module, Class, Function, Variable,
+               Endpoint, DatabaseTable, Event, ExternalAPI, BusinessRule,
+               Unknown}
 
-    All nodes have: fqn, name, file_path, start_line, end_line, language, repo.
+    edges(from_fqn, to_fqn, rel_type, props JSONB)
+      rel_type ∈ {CONTAINS_FILE, DEFINES, CONTAINS, HAS_METHOD, HAS_FIELD,
+                  EXTENDS, IMPLEMENTS, CALLS, CALLS_EXTERNAL, EXPOSES,
+                  HANDLED_BY, READS_FROM, WRITES_TO, PUBLISHES,
+                  SUBSCRIBES_TO, IMPORTS}
 
-    Example queries:
-    - "MATCH (c:Class) WHERE c.repo = 'myapp' RETURN c.name, c.file_path LIMIT 20"
-    - "MATCH (f:Function)-[:CALLS]->(g:Function) RETURN f.name, g.name LIMIT 20"
-    - "MATCH (ep:Endpoint) RETURN ep.name, ep.path, ep.http_method"
+    Example queries (PostgreSQL dialect):
+    - "SELECT name, file_path FROM nodes WHERE label = 'Class' AND repo = 'myapp' LIMIT 20"
+    - "SELECT a.name AS caller, b.name AS callee
+         FROM edges e
+         JOIN nodes a ON a.fqn = e.from_fqn
+         JOIN nodes b ON b.fqn = e.to_fqn
+         WHERE e.rel_type = 'CALLS' LIMIT 20"
+    - "SELECT name, props->>'path' AS path, props->>'http_method' AS method
+         FROM nodes WHERE label = 'Endpoint'"
 
     Args:
-        cypher: A Cypher query string.
+        sql: A SQL query string.
     """
     await _ensure_connected()
-    records = await store.query(cypher)
+    records = await store.query(sql)
     return json.dumps(records, indent=2, default=str)
 
 

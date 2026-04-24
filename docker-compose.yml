@@ -1,16 +1,26 @@
 services:
-  neo4j:
-    image: neo4j:5-community
-    container_name: code-graph-neo4j
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: code-graph-postgres
     ports:
-      - "7474:7474"   # Browser
-      - "7687:7687"   # Bolt
+      - "5432:5432"
     environment:
-      NEO4J_AUTH: neo4j/codegraph
-      NEO4J_PLUGINS: '["apoc"]'
+      POSTGRES_USER: codegraph
+      POSTGRES_PASSWORD: codegraph
+      POSTGRES_DB: codegraph
     volumes:
-      - neo4j_data:/data
+      - pg_data:/var/lib/postgresql/data
+    command: >
+      postgres
+      -c shared_buffers=512MB
+      -c work_mem=64MB
+      -c maintenance_work_mem=256MB
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "codegraph", "-d", "codegraph"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
-  neo4j_data:
+  pg_data:

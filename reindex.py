@@ -9,24 +9,30 @@ import os
 import sys
 
 from code_graph.indexer import Indexer
-from code_graph.neo4j_store import Neo4jStore
+from code_graph.pg_store import PgStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("code_graph.reindex")
 
-NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
-NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "codegraph")
+PG_DSN = os.getenv(
+    "CODEGRAPH_PG_DSN",
+    "postgresql://codegraph:codegraph@localhost:5432/codegraph",
+)
 
 
 async def reindex_all():
-    store = Neo4jStore(uri=NEO4J_URI, user=NEO4J_USER, password=NEO4J_PASSWORD)
+    store = PgStore(dsn=PG_DSN)
     await store.connect()
 
     try:
-        # Get all indexed repos and their paths from Neo4j
+        # Get all indexed repos and their filesystem paths from Postgres.
         repos = await store.query(
-            "MATCH (r:Repository) RETURN r.name AS name, r.url AS path"
+            """
+            SELECT name,
+                   props->>'url' AS path
+            FROM nodes
+            WHERE label = 'Repository'
+            """
         )
 
         if not repos:

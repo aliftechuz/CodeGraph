@@ -1,4 +1,4 @@
-"""Orchestrator: walk repo → parse → store in Neo4j."""
+"""Orchestrator: walk repo → parse → store in Postgres."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .languages import EXTENSION_TO_LANGUAGE, SKIP_DIRS
-from .neo4j_store import Neo4jStore
+from .pg_store import PgStore
 from .parser import FileParseResult, content_hash, parse_file, detect_language
 from .schema import CodeNode, CodeRelationship
 
@@ -17,9 +17,9 @@ log = logging.getLogger("code_graph.indexer")
 
 
 class Indexer:
-    """Walk a repository, parse source files, and store the graph in Neo4j."""
+    """Walk a repository, parse source files, and store the graph in Postgres."""
 
-    def __init__(self, store: Neo4jStore, max_concurrency: int = 8):
+    def __init__(self, store: PgStore, max_concurrency: int = 8):
         self._store = store
         self._sem = asyncio.Semaphore(max_concurrency)
 
