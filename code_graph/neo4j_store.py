@@ -61,6 +61,15 @@ class Neo4jStore:
     async def _ensure_indexes(self):
         """Create indexes for fast lookups."""
         async with self._driver.session() as session:
+            # Super-label `:Node` is applied to every upserted node. It exists
+            # solely so that relationship upserts (`upsert_relationships`) can
+            # MERGE / MATCH by fqn without knowing the concrete label, while
+            # still hitting an index. Before this index, `MERGE (a {fqn: ...})`
+            # fell back to a full DB scan — at ~50k nodes a single
+            # relationship batch could take >10 minutes and block the pipeline.
+            await session.run(
+                "CREATE INDEX IF NOT EXISTS FOR (n:Node) ON (n.fqn)"
+            )
             for label in NODE_LABELS:
                 await session.run(
                     f"CREATE INDEX IF NOT EXISTS FOR (n:{label}) ON (n.fqn)"
@@ -90,10 +99,13 @@ class Neo4jStore:
         async def _do():
             async with self._driver.session() as session:
                 for label, items in by_label.items():
+                    # Every node carries both `:Node` (global fqn index) and
+                    # its semantic label. `:Node` is what relationship upserts
+                    # MATCH against when they don't know the concrete label.
                     query = f"""
                     UNWIND $items AS item
-                    MERGE (n:{label} {{fqn: item.fqn}})
-                    SET n += item
+                    MERGE (n:Node {{fqn: item.fqn}})
+                    SET n:{label}, n += item
                     """
                     await session.run(query, items=items)
 
@@ -117,11 +129,15 @@ class Neo4jStore:
         async def _do():
             async with self._driver.session() as session:
                 for rel_type, items in by_type.items():
-                    # MERGE on fqn — target may not exist yet, create placeholder
+                    # MERGE on (:Node {fqn}) hits the global fqn index.
+                    # The target may not yet have its semantic label (e.g.
+                    # virtual `call::methodName` or `import::...` placeholders
+                    # that are never upserted as real nodes) — it will be
+                    # created as a bare `:Node` with just fqn, which is fine.
                     query = f"""
                     UNWIND $items AS item
-                    MERGE (a {{fqn: item.from_fqn}})
-                    MERGE (b {{fqn: item.to_fqn}})
+                    MERGE (a:Node {{fqn: item.from_fqn}})
+                    MERGE (b:Node {{fqn: item.to_fqn}})
                     MERGE (a)-[r:{rel_type}]->(b)
                     SET r += item
                     """

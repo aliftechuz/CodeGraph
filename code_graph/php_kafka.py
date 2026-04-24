@@ -181,16 +181,23 @@ def extract_php_kafka(
     rels: list[CodeRelationship] = []
 
     def emit_event(topic: str) -> str:
+        # Event is a *shared* node across repos — every publisher and subscriber
+        # MERGE's the same `event::<topic>` FQN. file_path / repo MUST stay
+        # empty, otherwise `clear_file(path, repo)` on any one publisher's file
+        # will DETACH DELETE the Event node AND wipe PUBLISHES / SUBSCRIBES
+        # edges from all other repos pointing at it. Discovered 2026-04-23:
+        # force-reindex of `application` was deleting Kafka edges from
+        # scoringprocess / core as a side effect.
         fqn = f"event::{topic}"
         nodes.append(CodeNode(
             fqn=fqn,
             name=topic,
             label="Event",
-            file_path=file_path,
+            file_path="",
             start_line=0,
             end_line=0,
-            language="php",
-            repo=repo,
+            language="",
+            repo="",
             properties={
                 "topic": topic,
                 "transport": "kafka",

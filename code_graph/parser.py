@@ -113,17 +113,23 @@ def _build_fqn(repo: str, file_path: str, *parts: str) -> str:
 
 
 def _extract_call_name(node, source: bytes) -> str:
-    """Extract the callee name from a call expression node."""
+    """Extract the callee name from a call expression node.
+
+    Capped at 200 chars — JS/TS AST sometimes exposes anonymous IIFE bodies
+    as the "function" field (minified bundles like bootstrap.js produced
+    17kb fqns that exceeded Neo4j's 8167-byte index property size limit
+    and crashed the `:Node(fqn)` index population).
+    """
     fn = node.child_by_field_name("function") or node.child_by_field_name("name")
     if fn:
-        # a.b.c() → take last identifier
         text = _node_text(fn, source)
-        # strip generics and whitespace
         text = text.split("<")[0].strip()
-        return text
-    # Fallback: first child
+        # An IIFE or a multi-line expression leaks whitespace/newlines —
+        # collapse to one line and truncate. Real call names are < 200.
+        text = " ".join(text.split())
+        return text[:200]
     if node.children:
-        return _node_text(node.children[0], source)
+        return _node_text(node.children[0], source)[:200]
     return ""
 
 

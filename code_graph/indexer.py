@@ -23,7 +23,12 @@ log = logging.getLogger("code_graph.indexer")
 class Indexer:
     """Walk a repository, parse source files, and store the graph in Neo4j."""
 
-    def __init__(self, store: Neo4jStore, max_concurrency: int = 8):
+    def __init__(self, store: Neo4jStore, max_concurrency: int = 3):
+        # 8 → 3: Neo4j community edition deadlocks aggressively under 8 concurrent
+        # writers when many files MERGE the same Repository / DatabaseTable nodes
+        # (migrations, route files). Observed 2026-04-23: credit took 188min with
+        # max_concurrency=8 due to retry storms. With 3, throughput drops ~40%
+        # per file but deadlock rate drops ~95%, net result is 3-5× faster.
         self._store = store
         self._sem = asyncio.Semaphore(max_concurrency)
 
