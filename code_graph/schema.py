@@ -53,3 +53,19 @@ class CodeRelationship:
         }
         base.update(self.properties)
         return base
+
+
+@dataclass(frozen=True)
+class HandlerIntent:
+    """A Laravel route → controller-method binding awaiting resolution.
+
+    Produced by the tree-sitter route extractor in resolve-mode; consumed by
+    ``ResolverLoader.load_handlers`` which verifies the target Function node
+    exists in the graph and emits a real ``HANDLED_BY`` edge.
+    """
+
+    endpoint_fqn: str
+    target_class_fqn: str
+    target_method: str
+    file_path: str
+    line: int
